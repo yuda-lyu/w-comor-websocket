@@ -1,14 +1,14 @@
 {
   "name": "w-comor-websocket",
-  "version": "1.1.49",
+  "version": "1.1.50",
   "main": "dist/w-comor-websocket-server.umd.js",
   "dependencies": {
-    "w-websocket-client": "^1.0.94",
+    "w-websocket-client": "^1.0.95",
     "ws": "^8.23.0",
-    "wsemi": "^1.9.87"
+    "wsemi": "^1.9.89"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.32"
+    "w-package-tools": "^1.1.33"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
