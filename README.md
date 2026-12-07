@@ -8,8 +8,29 @@ A websocket communicator in nodejs and browser. Mapping functions from nodejs to
 [![npm download](https://img.shields.io/npm/dm/w-comor-websocket.svg)](https://npmjs.org/package/w-comor-websocket) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-comor-websocket.svg)](https://www.jsdelivr.com/package/npm/w-comor-websocket)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-comor-websocket/global.html).
+## 定位
+以WebSocket溝通前後端並映射函數之RPC套件
+
+## 何時用 / 不適用
+- 適用:不引入socket.io、MQTT或hapi,只用WebSocket(伺服端與Node.js使用端用`ws`,瀏覽器用內建WebSocket)像呼叫本地函數一樣呼叫Node.js伺服端函數(輸入為單一物件)
+- 適用:使用端與伺服端在同一台機器,且伺服端開8080埠(現版使用端之連線位址固定,見不適用第1條)
+- 不適用:使用端要連`ws://localhost:8080`以外之位址,或以token驗證身分:現版`opt.url`與`opt.token`未傳給連線層(固定連`ws://localhost:8080`,連線階段之token固定為`*`)
+- 不適用:伺服端函數可能拒絕、拋錯或回傳假值(`0`、`false`、空字串、`null`、`undefined`),或連線可能中斷:現版該呼叫之Promise永不resolve或reject;函數拒絕或拋錯時,伺服端行程另因未處理之rejection而終止
+- 不適用:伺服端之埠可被不受信任之對象連到
+- 不適用:依token限制各使用者可呼叫之函數(現版`filterFuncs`之結果未依token區分)
+- 不適用:使用端要接收伺服端廣播,請用`w-converws`
+
+不適用第1至4條之情形,請改用`w-comor-socketio`或`w-comor-hapi`。
+
+## API 一覽
+<!-- wpt:api:start -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WComorWebsocketClient | opt, [opt.url], [opt.token], opt.open, opt.close, opt.error, opt.reconn | 建立WebSocket使用者(Node.js與Browser)端物件 |
+| WComorWebsocketServer | opt, [opt.port], opt.authenticate, [opt.funcs] | 建立WebSocket伺服器 |
+
+<!-- wpt:api:end -->
 
 ## Parts
 `w-comor-websocket` includes 2 parts: 
@@ -249,3 +270,32 @@ new WComorWebsocketClient(opt)
         console.log('client web: catch: ', err)
     })
 ```
+
+## 用法
+
+伺服端與Node.js使用端寫在同一支程式(由`srv.mjs`與`scla.mjs`精簡而成),存成`.mjs`執行:
+
+```alias
+import WComorWebsocketServer from 'w-comor-websocket/dist/w-comor-websocket-server.umd.js'
+import WComorWebsocketClient from 'w-comor-websocket/dist/w-comor-websocket-client.umd.js'
+
+//伺服端
+new WComorWebsocketServer({
+    port: 8080, //使用端固定連8080埠
+    funcs: {
+        add: async ({ p1, p2 }) => p1 + p2,
+    },
+})
+
+//使用端, opt須給物件
+new WComorWebsocketClient({})
+    .then(async (wo) => {
+        let r = await wo.add({ p1: 1, p2: 2 })
+        console.log(r)
+        // => 3
+        process.exit(0) //示範用: 伺服端與使用端未提供停止方法
+    })
+```
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-comor-websocket/global.html).
