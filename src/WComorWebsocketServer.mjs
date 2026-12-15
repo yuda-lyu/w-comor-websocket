@@ -1,21 +1,39 @@
 import WebSocket, { WebSocketServer } from 'ws'
 import keys from 'lodash-es/keys.js'
 import get from 'lodash-es/get.js'
-import genPm from 'wsemi/src/genPm.mjs'
-import haskey from 'wsemi/src/haskey.mjs'
-import urlParse from 'wsemi/src/urlParse.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import getDiagBriefErr from 'wsemi/src/getDiagBriefErr.mjs'
+import maskDiagErr from 'wsemi/src/maskDiagErr.mjs'
 import j2o from 'wsemi/src/j2o.mjs'
+import isobj from 'wsemi/src/isobj.mjs'
+import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import arrHas from 'wsemi/src/arrHas.mjs'
+import isestr from 'wsemi/src/isestr.mjs'
+import ispm from 'wsemi/src/ispm.mjs'
 
 
 /**
  * 建立WebSocket伺服器
  *
+ * 給定opt於建立時讀取一次(非一般物件拋錯)且不寫回，各鍵之處置: port、authenticate、filterFuncs給了而無效者拋錯(不取預設，避免靜默放行或改綁他埠)，其餘各鍵無效者取預設
+ *
+ * 使用者端傳來之訊息須為JSON物件，非物件者(如null、數字、字串、陣列)與無法解析者不處理；不合規之框、超過接收上限之訊息，僅該連線被關閉，伺服器與其他連線不受影響。函數名稱須為字串且同時為opt.funcs自有之函數與該token可用者；函數reject或拋錯時，以{ err }(Error者另含name與code)與reject旗標回覆，使用者端之該次呼叫以該錯誤reject，被拒絕之值無法轉為訊息時err為'unknown error'；回覆之reject旗標只由本服務設定，不沿用請求所帶者；回覆內容無法序列化(如BigInt、循環參照)時改以{ err }與reject旗標回覆
+ *
+ * 函數拒絕之錯誤經wsemi maskDiagErr遮蔽憑證(如網址之帳密、password=與token=後之值)後才回覆，其餘訊息原樣轉出，函數自身之訊息由函數作者負責
+ *
+ * 伺服器端回覆之驗證失敗、找不到函數與輸出無法序列化之錯誤訊息為固定詞彙('can not authenticate token'、'can not find function'、'can not serialize output')，不含使用者端傳入之token與函數名稱，亦不含原生錯誤訊息
+ *
+ * 執行期失敗之回報：伺服器啟動失敗(埠被占用等)，以及opt.onClientChange拋錯或回傳之Promise被拒絕時，皆不拋出(不成為unhandled rejection、不使行程結束，亦不影響連線與請求)，改交opt.funLog(msg, { fn, reason })回報，未給函數則用console.warn；reason為'start'(啟動失敗)或'onClientChange'；msg為固定詞彙加錯誤之安全摘要，如'[w-comor-websocket WComorWebsocketServer] server start failed (Error EADDRINUSE)'，只含錯誤類別與代碼，不含錯誤訊息、stack與請求內容；啟動失敗後該伺服器不會服務，須由使用端依回報處理。建構時之同步錯誤(opt無效)仍以拋錯回應
+ *
  * @param {Object} opt 輸入設定參數物件
- * @param {Integer} [opt.port=8080] 輸入WebSocket伺服器所在port，預設8080
- * @param {Function} opt.authenticate 輸入使用者身份認證函數，供伺服器端驗證之用，函數會傳入使用者端連線之token參數，回傳為Promise，resolve(true)為驗證通過，resolve(false)為驗證不通過
- * @param {Object} [opt.funcs={}] 輸入伺服器端供使用者端呼叫之函數物件，各key為函數名稱，對應value為函數本體。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，預設{}
+ * @param {Integer} [opt.port=8080] 輸入WebSocket伺服器所在port，須為1~65535之整數(字串型整數亦可)，未給取8080，給了而無效者(如0、70000、Infinity、'0x10'、1.5)拋錯而不取預設；不寫回opt
+ * @param {Function} [opt.authenticate] 輸入使用者身份認證函數，供伺服器端驗證之用，函數會傳入使用者端連線之token參數(握手時為網址參數經decodeURIComponent解碼者，每則訊息為其帶之token)，回傳為Promise，resolve(true)為驗證通過，resolve(false)為驗證不通過；reject、拋錯與回傳非Promise者皆視為驗證不通過；未給(undefined與null)則不驗證(全部通過)，給了而非函數者於建構時拋錯invalid opt.authenticate: must be a function(訊息固定、不含傳入之值，不改為不驗證)
+ * @param {Function} [opt.filterFuncs] 輸入依token過濾可用函數名稱之函數，傳入(token, funcs)，funcs為全部函數名稱之複本，回傳為Promise，resolve為該token可用之函數名稱陣列；每次呼叫皆依該呼叫之token計算，過濾結果只對該token有效，且呼叫函數時亦以該結果驗證；reject、拋錯或回傳非陣列時，該次呼叫以錯誤回覆；未給(undefined與null)則全部函數皆可用，給了而非函數者於建構時拋錯invalid opt.filterFuncs: must be a function(訊息固定、不含傳入之值，不改為全部可用)
+ * @param {Object} [opt.funcs={}] 輸入伺服器端供使用者端呼叫之函數物件，各key為函數名稱(只取自有之key)，對應value為函數本體(非函數者略過)。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，預設{}
+ * @param {Function} [opt.onClientChange] 輸入使用者端連線數變更時之回呼函數，傳入(clients, opt)，clients為當下連線之複本陣列，其拋錯或回傳被拒絕之Promise時不影響連線與請求，改交funLog回報(reason為'onClientChange')
+ * @param {Integer} [opt.maxMessageBytes=104857600] 輸入單則訊息之接收上限(位元組)，傳給ws之maxPayload，須為正整數，無效取預設104857600(與ws之預設相同)；超過者該連線被關閉(碼1009)
+ * @param {Boolean} [opt.debug=false] 輸入是否於opt出現非預期輸入時輸出警告，須恰為true才生效，預設false
+ * @param {Function} [opt.funLog] 輸入警告與執行期失敗之輸出函數，格式為(msg, { fn, reason, key })=>{}(執行期失敗之回報無key，見上)，其拋錯與回傳之rejection皆忽略，未給則用console.warn。opt無效之警告須opt.debug為true才輸出，執行期失敗之回報不受opt.debug影響
  * @example
  *
  * import WComorWebsocketServer from 'w-comor-websocket/dist/w-comor-websocket-server.umd.js'
@@ -91,52 +109,158 @@ import arrHas from 'wsemi/src/arrHas.mjs'
 function WComorWebsocketServer(opt) {
 
 
-    //default
-    if (!opt.port) {
-        opt.port = 8080
+    //tag, 警告與回報訊息之前綴
+    let tag = 'w-comor-websocket WComorWebsocketServer'
+
+
+    //rd, opt於建立時讀取一次, 不寫回呼叫端之opt
+    let rd = getOptReader(tag, opt)
+    if (rd.opt !== 'object') {
+        throw new Error('invalid opt: must be a readable object')
     }
 
 
-    //funcs
+    //port, 給了而無效者拋錯, 不取預設
+    let port = rd.strictInt('port', 8080, { use: 'port' }, 'an integer from 1 to 65535')
+
+
+    //authenticate與filterFuncs, 與存取控制相關, 給了而無效者拋錯, 不靜默放行
+    let fnAuth = rd.strict('authenticate', null, isfun, 'a function')
+    let fnFilter = rd.strict('filterFuncs', null, isfun, 'a function')
+
+
+    //onClientChange
+    let fnClientChange = rd('onClientChange', null, isfun, 'a function', 'none')
+
+
+    //maxMessageBytes, 單則訊息之接收上限
+    let maxMessageBytes = rd.int('maxMessageBytes', 104857600, { min: 1 }, 'a positive integer')
+
+
+    //fnLog, 回報執行期失敗之出口: opt.funLog為函數則交之, 否則console.warn(與opt.debug之警告同一出口, 但不以debug為條件)
+    let fnLog = rd.read('funLog')
+
+
+    //funcs, 全部可用函數名稱, 僅於此處賦值, 之後不再改動(各token可用之函數另由getAllowedFuncs依token取得); 只取opt.funcs自有且為函數之鍵
+    let optFuncs = rd('funcs', null, isobj, 'an object', 'none')
     let funcs = []
-    if (haskey(opt, 'funcs')) {
-        funcs = keys(opt['funcs'])
+    if (optFuncs !== null) {
+        funcs = keys(optFuncs).filter(function(k) {
+            return isfun(optFuncs[k])
+        })
     }
 
 
-    //authenticate
-    function authenticate(token) {
-        let pm = genPm()
-        if (isfun(opt.authenticate)) {
-            opt.authenticate(token)
-                .then(function(vd) {
-                    pm.resolve(vd)
-                })
+    //getAllowedFuncs, 依token取得該token可用之函數名稱, 過濾結果只對該token有效, 傳入filterFuncs者為複本故其就地修改不影響共用之funcs
+    async function getAllowedFuncs(token) {
+        if (isfun(fnFilter)) {
+            let r = await fnFilter(token, funcs.slice())
+            if (!isarr(r)) {
+                throw new Error('invalid filterFuncs result: must be an array')
+            }
+            return r.filter(function(v) {
+                return funcs.includes(v)
+            })
         }
-        else {
-            pm.resolve(true)
+        return funcs
+    }
+
+
+    //packErr, 把函數拒絕之錯誤轉為可傳輸之物件, 不含stack; 先經maskDiagErr遮蔽憑證(只遮憑證樣式, 不遮一般文字); 被拒絕之值可能無法讀取或轉字串(如toString拋錯、message存取器拋錯、已撤銷之Proxy), 此時回固定訊息, 不使回覆中斷而讓使用者端永懸
+    function packErr(err) {
+        try {
+            err = maskDiagErr(err)
+            let r = {}
+            if (err instanceof Error) {
+                r.err = String(err.message) || String(err.name)
+                r.name = String(err.name)
+                if (typeof err.code === 'string' || typeof err.code === 'number') {
+                    r.code = err.code
+                }
+            }
+            else if (typeof err === 'string') {
+                r.err = err
+            }
+            else {
+                try {
+                    let s = JSON.stringify(err)
+                    r.err = (typeof s === 'string') ? s : String(err)
+                }
+                catch (e) {
+                    r.err = String(err)
+                }
+            }
+            return r
         }
-        return pm
+        catch (e) {
+            return { err: 'unknown error' }
+        }
+    }
+
+
+    //report, 回報執行期失敗(伺服器啟動失敗、onClientChange失敗): 訊息只含固定詞彙與錯誤之安全摘要(類別與代碼, 不含錯誤訊息與stack), 交給opt.funLog(函數), 否則console.warn; 本函數永不拋錯, funLog之拋錯與回傳之rejection皆忽略
+    function report(reason, what, err) {
+        try {
+            let msg = `[${tag}] ${what} failed ${getDiagBriefErr(err, { format: 'text' })}`
+            if (isfun(fnLog)) {
+                Promise.resolve(fnLog(msg, { fn: tag, reason })).catch(function() {})
+            }
+            else {
+                console.warn(msg)
+            }
+        }
+        catch (e) {
+            //回報本身不得拋錯
+        }
+    }
+
+
+    //authenticate, reject、拋錯與回傳非Promise皆視為驗證失敗, 不使請求永懸, 亦不使行程結束
+    async function authenticate(token) {
+        if (!isfun(fnAuth)) {
+            return true
+        }
+        try {
+            let r = fnAuth(token)
+            if (!ispm(r)) {
+                return false
+            }
+            return await r
+        }
+        catch (err) {
+            return false
+        }
+    }
+
+
+    //getTokenFromUrl, 取握手網址之token參數並解碼(使用者端以encodeURIComponent帶入); 字面之+視為+(不當成空白), 與舊版使用者端之未編碼token相容
+    function getTokenFromUrl(reqUrl) {
+        try {
+            let q = new URL(reqUrl, 'http://localhost').search.replace(/\+/g, '%2B')
+            let t = new URLSearchParams(q).get('token')
+            return t === null ? '' : t
+        }
+        catch (err) {
+            return ''
+        }
     }
 
 
     //serverSettings
     let serverSettings = {
-        port: opt.port,
+        port,
+        maxPayload: maxMessageBytes,
         verifyClient: function(info, done) {
 
-            //data
-            let data = urlParse(info.req.url)
-
             //token
-            let token = get(data, 'token', '')
+            let token = getTokenFromUrl(get(info, 'req.url'))
 
-            //vd
+            //vd, authenticate永不拒絕
             authenticate(token)
                 .then(function(vd) {
 
                     //callback
-                    done(vd)
+                    done(Boolean(vd))
 
                 })
 
@@ -167,26 +291,109 @@ function WComorWebsocketServer(opt) {
     let wss = new WebSocketServer(serverSettings)
 
 
+    //error, 伺服器自身之錯誤(埠被占用等)交report回報, 不成為未處理之error事件(Node預設會結束行程)
+    wss.on('error', function(err) {
+        report('start', 'server start', err)
+    })
+
+
+    //listening
+    wss.on('listening', function() {
+        console.log(`Server running at: ws://localhost:${port}`)
+    })
+
+
     //connection
     let clients = []
+
+
+    //changeClients, 通知opt.onClientChange: 其為使用端函數, 拋錯或回傳之rejection不得影響連線與請求(也不得成為未處理rejection, 亦不得使其後之訊息監聽未註冊), 失敗交report回報
+    function changeClients() {
+        if (isfun(fnClientChange)) {
+            try {
+                Promise.resolve(fnClientChange(clients.slice(), opt)).catch(function(err) {
+                    report('onClientChange', 'onClientChange', err)
+                })
+            }
+            catch (err) {
+                report('onClientChange', 'onClientChange', err)
+            }
+        }
+    }
+
+
     wss.on('connection', function(wsc, req) {
         //console.log('connection', wsc)
         //console.log('connection', req.connection.remoteAddress)
 
 
+        //error, 該連線之錯誤(不合規之框、超過接收上限等)由ws自行關閉該連線, 須先掛上監聽否則成為未捕捉之例外而使行程結束
+        wsc.on('error', function() {})
+
+
         //push
         clients.push(wsc)
-        if (isfun(opt.onClientChange)) {
-            opt.onClientChange(clients, opt)
+        changeClients()
+
+
+        //send, 輸出無法序列化(如BigInt、循環參照)時改回傳拒絕, 避免使用者端永遠等不到回覆; 本函數永不拋錯
+        function send(data) {
+
+            //payload
+            let payload = ''
+            try {
+                payload = JSON.stringify(data)
+            }
+            catch (err) {
+                try {
+                    payload = JSON.stringify({
+                        _id: data['_id'],
+                        output: { err: 'can not serialize output' },
+                        reject: true,
+                    })
+                }
+                catch (e) {
+
+                    //請求之_id本身無法再序列化(如極深之巢狀陣列, JSON.parse可解析而JSON.stringify拋RangeError), 回覆不帶_id, 不使send拋錯而使行程結束
+                    payload = JSON.stringify({
+                        output: { err: 'can not serialize output' },
+                        reject: true,
+                    })
+                }
+            }
+
+            //send
+            if (wsc.readyState === WebSocket.OPEN) {
+                try {
+                    wsc.send(payload, function(err) {
+                        if (err) {
+                            console.log(`Server: send output error: ${err}`)
+                        }
+                    })
+                }
+                catch (err) {
+                    console.log(`Server: send output catch: ${err}`)
+                }
+            }
+
         }
 
 
         //execFunction
         async function execFunction(data) {
-            //console.log(`Server[port:${opt.port}]: `, data)
+            //console.log(`Server[port:${port}]: `, data)
 
             //token
             let token = get(data, 'token', '')
+
+            //func
+            let func = get(data, 'func', '')
+
+            //input
+            let input = get(data, 'input')
+
+            //delete reject, 回覆之reject旗標只由本服務設定, 不沿用請求所帶者
+            delete data['reject']
 
             //vd
             let vd = await authenticate(token)
@@ -194,37 +401,39 @@ function WComorWebsocketServer(opt) {
             //check
             if (vd) {
 
-                //func
-                let func = get(data, 'func', '')
+                //try, 取得可用函數與執行函數時之拒絕或拋錯, 以reject旗標回覆, 使用者端之呼叫以該錯誤reject, 不使其永遠等不到回覆
+                try {
 
-                //input
-                let input = get(data, 'input')
+                    //allowed, 該token可用之函數, 不影響其他token
+                    let allowed = await getAllowedFuncs(token)
 
-                //getFuncs
-                if (func === 'getFuncs') {
+                    //getFuncs
+                    if (func === 'getFuncs') {
 
-                    if (isfun(opt.filterFuncs)) {
-                        funcs = await opt.filterFuncs(token, funcs)
+                        //add output
+                        data['output'] = { sys: 'sys', funcs: allowed }
+
+                    }
+                    //call, 須同時為opt.funcs自有之函數名稱且為該token可用者
+                    else if (isestr(func) && funcs.includes(func) && allowed.includes(func) && isfun(optFuncs[func])) {
+
+                        //call func in opt.funcs, 回傳undefined時回覆不含output(JSON會丟掉undefined), 使用者端以undefined落定
+                        data['output'] = await optFuncs[func](input)
+
+                    }
+                    else {
+
+                        //add output
+                        data['output'] = { err: 'can not find function' }
+
                     }
 
-                    //add output
-                    data['output'] = { sys: 'sys', funcs }
-
                 }
-                //call
-                else if (arrHas(funcs, func)) {
-
-                    //call func in opt.funcs
-                    let output = await opt['funcs'][func](input)
+                catch (err) {
 
                     //add output
-                    data['output'] = output
-
-                }
-                else {
-
-                    //add output
-                    data['output'] = { err: `can not find: ${func}` }
+                    data['output'] = packErr(err)
+                    data['reject'] = true
 
                 }
 
@@ -232,7 +441,7 @@ function WComorWebsocketServer(opt) {
             else {
 
                 //add output
-                data['output'] = { err: `can not authenticate token: ${token}` }
+                data['output'] = { err: 'can not authenticate token' }
 
             }
 
@@ -240,26 +449,32 @@ function WComorWebsocketServer(opt) {
             delete data['input']
 
             //send
-            if (wsc.readyState === WebSocket.OPEN) {
-                wsc.send(JSON.stringify(data), function(err) {
-                    if (err) {
-                        console.log(`Server: send output error: ${err}`)
-                    }
-                })
-            }
+            send(data)
 
         }
 
 
         //message
-        wsc.on('message', function(message, isBinary) {
-            // console.log('received: %s', message, isBinary)
+        wsc.on('message', function(message) {
+            // console.log('received: %s', message)
 
-            //ws伺服器端改收到utf8的buffer, 得轉換成字串才能j2o
-            message = Buffer.from(message).toString('utf8')
+            //data, 請求須為JSON物件, 無法解析與非物件者不處理
+            let data = null
+            try {
 
-            //data
-            let data = j2o(message)
+                //ws伺服器端改收到utf8的buffer, 得轉換成字串才能j2o
+                let r = j2o(Buffer.from(message).toString('utf8'), { returnWithStateAndMsg: true })
+                if (r.state === 'success' && isobj(r.msg)) {
+                    data = r.msg
+                }
+
+            }
+            catch (err) {
+                data = null
+            }
+            if (data === null) {
+                return
+            }
 
             //execFunction
             execFunction(data)
@@ -268,23 +483,18 @@ function WComorWebsocketServer(opt) {
 
 
         //close
-        wsc.on('close', function(message) {
+        wsc.on('close', function() {
 
             //刪除ws
             clients = clients.filter(function(wst) {
                 return wst !== wsc
             })
-            if (isfun(opt.onClientChange)) {
-                opt.onClientChange(clients, opt)
-            }
+            changeClients()
 
         })
 
 
     })
-
-
-    console.log(`Server running at: ws://localhost:${opt.port}`)
 
 
 }

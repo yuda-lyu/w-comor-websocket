@@ -140,13 +140,18 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>建立WebSocket使用者(Node.js與Browser)端物件</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>建立WebSocket使用者(Node.js與Browser)端物件</p>
+<p>給定opt於建立時讀取一次且不寫回(opt為一般物件，各鍵無效者取預設)；opt.url與opt.token給了即用於連線握手與每則訊息，兩者一致，未給才取預設。呼叫伺服器端函數之Promise於下列情形reject，錯誤物件之code供程式判斷:
+'W_COMOR_INVALID_INPUT': 輸入無法序列化(如BigInt、循環參照)，或送出時拋錯，不送出；
+'W_COMOR_DISCONNECTED': 已送出而等待回覆時連線中斷或送出失敗；或呼叫當下尚未連線(含中斷後重連期間，不排隊、不於重連後重送)；
+'W_COMOR_REMOTE_ERROR': 伺服器端函數reject或拋錯，錯誤訊息為伺服器端回傳之err，伺服器端之錯誤名稱與code分別為remoteName與remoteCode。
+伺服器端之回覆只要帶該次呼叫之_id即落定，output為0、false、''、null者原樣resolve，無output者(函數回傳undefined)resolve為undefined。連線中斷後每隔1秒自動重連。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WComorWebsocketClient.mjs.html">WComorWebsocketClient.mjs</a>, <a href="WComorWebsocketClient.mjs.html#line96">line 96</a>
+        <a href="WComorWebsocketClient.mjs.html">WComorWebsocketClient.mjs</a>, <a href="WComorWebsocketClient.mjs.html#line133">line 133</a>
     </li></ul></dd>
     
 
@@ -193,7 +198,75 @@
 
     <h5 class="h5-examples">Example</h5>
     
-    <pre class="prettyprint"><code>import WComorWebsocketClient from 'w-comor-websocket/dist/w-comor-websocket-client.umd.js'//optlet opt = {    url: 'ws://localhost:8080',    token: '*',    open: function() {        console.log('client nodejs: open')    },    close: function() {        console.log('client nodejs: close')    },    error: function(err) {        console.log('client nodejs: error:', err)    },    reconn: function() {        console.log('client nodejs: reconn')    },}//WComorWebsocketClientnew WComorWebsocketClient(opt)    .then(function(wo) {        console.log('client: funcs: ', wo)        function core(ps) {            wo.group.plus(ps)                .then(function(r) {                    console.log('client: plus(' + JSON.stringify(ps) + ')=' + r)                })                .catch(function(err) {                    console.log('client: plus: catch: ', err)                })            wo.group.div(ps)                .then(function(r) {                    console.log('client: div(' + JSON.stringify(ps) + ')=' + r)                })                .catch(function(err) {                    console.log('client: div: catch: ', err)                })            wo.add(ps)                .then(function(r) {                    console.log(`client: add(${JSON.stringify(ps)})=${r}`)                })                .catch(function(err) {                    console.log('client: add: catch: ', err)                })            wo.minu(ps)                .then(function(r) {                    console.log(`client: minu(${JSON.stringify(ps)})=${r}`)                })                .catch(function(err) {                    console.log('client: minu: catch: ', err)                })        }        let i = 100        setInterval(function() {            i += 1            core({                p1: i,                p2: 10,            })        }, 1000)    })    .catch(function(err) {        console.log('client: catch', err)    })</code></pre>
+    <pre class="prettyprint"><code>import WComorWebsocketClient from 'w-comor-websocket/dist/w-comor-websocket-client.umd.js'
+
+//opt
+let opt = {
+    url: 'ws://localhost:8080',
+    token: '*',
+    open: function() {
+        console.log('client nodejs: open')
+    },
+    close: function() {
+        console.log('client nodejs: close')
+    },
+    error: function(err) {
+        console.log('client nodejs: error:', err)
+    },
+    reconn: function() {
+        console.log('client nodejs: reconn')
+    },
+}
+
+//WComorWebsocketClient
+new WComorWebsocketClient(opt)
+    .then(function(wo) {
+        console.log('client: funcs: ', wo)
+
+        function core(ps) {
+            wo.group.plus(ps)
+                .then(function(r) {
+                    console.log('client: plus(' + JSON.stringify(ps) + ')=' + r)
+                })
+                .catch(function(err) {
+                    console.log('client: plus: catch: ', err)
+                })
+            wo.group.div(ps)
+                .then(function(r) {
+                    console.log('client: div(' + JSON.stringify(ps) + ')=' + r)
+                })
+                .catch(function(err) {
+                    console.log('client: div: catch: ', err)
+                })
+            wo.add(ps)
+                .then(function(r) {
+                    console.log(`client: add(${JSON.stringify(ps)})=${r}`)
+                })
+                .catch(function(err) {
+                    console.log('client: add: catch: ', err)
+                })
+            wo.minu(ps)
+                .then(function(r) {
+                    console.log(`client: minu(${JSON.stringify(ps)})=${r}`)
+                })
+                .catch(function(err) {
+                    console.log('client: minu: catch: ', err)
+                })
+        }
+
+        let i = 100
+        setInterval(function() {
+            i += 1
+            core({
+                p1: i,
+                p2: 10,
+            })
+        }, 1000)
+
+    })
+    .catch(function(err) {
+        console.log('client: catch', err)
+    })</code></pre>
 
 
 
@@ -303,7 +376,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入WebSocket伺服器ws網址，預設為'ws://localhost:8080'</p></td>
+            <td class="description last"><p>輸入WebSocket伺服器ws網址，須為非空字串且不含查詢參數與#(下層以'/?token='串接握手之token)，預設為'ws://localhost:8080'</p></td>
         </tr>
 
     
@@ -343,7 +416,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入使用者認證用token，預設為'*'</p></td>
+            <td class="description last"><p>輸入使用者認證用token，須為非空字串且可經encodeURIComponent編碼(含孤立之代理碼元者視為未給)，預設為'*'，以encodeURIComponent編碼後放入握手網址之token參數，每則訊息亦帶同一token</p></td>
         </tr>
 
     
@@ -491,6 +564,84 @@
         </tr>
 
     
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否於opt出現非預期輸入時輸出警告，須恰為true才生效，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入警告輸出函數，格式為(msg, { fn, reason, key })=&gt;{}，未給則用console.warn</p></td>
+        </tr>
+
+    
     </tbody>
 </table>
 
@@ -557,13 +708,18 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>建立WebSocket伺服器</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>建立WebSocket伺服器</p>
+<p>給定opt於建立時讀取一次(非一般物件拋錯)且不寫回，各鍵之處置: port、authenticate、filterFuncs給了而無效者拋錯(不取預設，避免靜默放行或改綁他埠)，其餘各鍵無效者取預設</p>
+<p>使用者端傳來之訊息須為JSON物件，非物件者(如null、數字、字串、陣列)與無法解析者不處理；不合規之框、超過接收上限之訊息，僅該連線被關閉，伺服器與其他連線不受影響。函數名稱須為字串且同時為opt.funcs自有之函數與該token可用者；函數reject或拋錯時，以{ err }(Error者另含name與code)與reject旗標回覆，使用者端之該次呼叫以該錯誤reject，被拒絕之值無法轉為訊息時err為'unknown error'；回覆之reject旗標只由本服務設定，不沿用請求所帶者；回覆內容無法序列化(如BigInt、循環參照)時改以{ err }與reject旗標回覆</p>
+<p>函數拒絕之錯誤經wsemi maskDiagErr遮蔽憑證(如網址之帳密、password=與token=後之值)後才回覆，其餘訊息原樣轉出，函數自身之訊息由函數作者負責</p>
+<p>伺服器端回覆之驗證失敗、找不到函數與輸出無法序列化之錯誤訊息為固定詞彙('can not authenticate token'、'can not find function'、'can not serialize output')，不含使用者端傳入之token與函數名稱，亦不含原生錯誤訊息</p>
+<p>執行期失敗之回報：伺服器啟動失敗(埠被占用等)，以及opt.onClientChange拋錯或回傳之Promise被拒絕時，皆不拋出(不成為unhandled rejection、不使行程結束，亦不影響連線與請求)，改交opt.funLog(msg, { fn, reason })回報，未給函數則用console.warn；reason為'start'(啟動失敗)或'onClientChange'；msg為固定詞彙加錯誤之安全摘要，如'[w-comor-websocket WComorWebsocketServer] server start failed (Error EADDRINUSE)'，只含錯誤類別與代碼，不含錯誤訊息、stack與請求內容；啟動失敗後該伺服器不會服務，須由使用端依回報處理。建構時之同步錯誤(opt無效)仍以拋錯回應</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WComorWebsocketServer.mjs.html">WComorWebsocketServer.mjs</a>, <a href="WComorWebsocketServer.mjs.html#line91">line 91</a>
+        <a href="WComorWebsocketServer.mjs.html">WComorWebsocketServer.mjs</a>, <a href="WComorWebsocketServer.mjs.html#line109">line 109</a>
     </li></ul></dd>
     
 
@@ -610,7 +766,74 @@
 
     <h5 class="h5-examples">Example</h5>
     
-    <pre class="prettyprint"><code>import WComorWebsocketServer from 'w-comor-websocket/dist/w-comor-websocket-server.umd.js'function random(min, max) {    return Math.floor(Math.random() * max) + min}let opt = {    port: 8080,    authenticate: function(token) {        //使用token驗證使用者身份        return new Promise(function(resolve, reject) {            setTimeout(function() {                resolve(true)            }, 1000)        })    },    filterFuncs: function(token, funcs) {        //使用token驗證使用者身份與過濾可用funcs        return new Promise(function(resolve, reject) {            funcs = funcs.filter(function(v) {                return v.indexOf('Hide') &lt; 0            })            resolve(funcs)        })    },    onClientChange: function(clients, opt) {        console.log(`Server[port:${opt.port}] now clients: ${clients.length}`)    },    funcs: {        'group.plus': function({ p1, p2 }) {            return new Promise(function(resolve, reject) {                setTimeout(function() {                    resolve(p1 * p2)                }, random(100, 3000))            })        },        'group.div': function({ p1, p2 }) {            return new Promise(function(resolve, reject) {                setTimeout(function() {                    resolve(p1 / p2)                }, random(100, 3000))            })        },        'add': function({ p1, p2 }) {            return new Promise(function(resolve, reject) {                setTimeout(function() {                    resolve(p1 + p2)                }, random(100, 3000))            })        },        'addHide': function({ p1, p2 }) {            return new Promise(function(resolve, reject) {                setTimeout(function() {                    resolve(p1 + p2)                }, random(100, 3000))            })        },        'minu': function({ p1, p2 }) {            return new Promise(function(resolve, reject) {                setTimeout(function() {                    resolve(p1 - p2)                }, random(100, 3000))            })        },    },}new WComorWebsocketServer(opt)</code></pre>
+    <pre class="prettyprint"><code>import WComorWebsocketServer from 'w-comor-websocket/dist/w-comor-websocket-server.umd.js'
+
+function random(min, max) {
+    return Math.floor(Math.random() * max) + min
+}
+
+let opt = {
+    port: 8080,
+    authenticate: function(token) {
+        //使用token驗證使用者身份
+        return new Promise(function(resolve, reject) {
+            setTimeout(function() {
+                resolve(true)
+            }, 1000)
+        })
+    },
+    filterFuncs: function(token, funcs) {
+        //使用token驗證使用者身份與過濾可用funcs
+        return new Promise(function(resolve, reject) {
+            funcs = funcs.filter(function(v) {
+                return v.indexOf('Hide') &lt; 0
+            })
+            resolve(funcs)
+        })
+    },
+    onClientChange: function(clients, opt) {
+        console.log(`Server[port:${opt.port}] now clients: ${clients.length}`)
+    },
+    funcs: {
+        'group.plus': function({ p1, p2 }) {
+            return new Promise(function(resolve, reject) {
+                setTimeout(function() {
+                    resolve(p1 * p2)
+                }, random(100, 3000))
+            })
+        },
+        'group.div': function({ p1, p2 }) {
+            return new Promise(function(resolve, reject) {
+                setTimeout(function() {
+                    resolve(p1 / p2)
+                }, random(100, 3000))
+            })
+        },
+        'add': function({ p1, p2 }) {
+            return new Promise(function(resolve, reject) {
+                setTimeout(function() {
+                    resolve(p1 + p2)
+                }, random(100, 3000))
+            })
+        },
+        'addHide': function({ p1, p2 }) {
+            return new Promise(function(resolve, reject) {
+                setTimeout(function() {
+                    resolve(p1 + p2)
+                }, random(100, 3000))
+            })
+        },
+        'minu': function({ p1, p2 }) {
+            return new Promise(function(resolve, reject) {
+                setTimeout(function() {
+                    resolve(p1 - p2)
+                }, random(100, 3000))
+            })
+        },
+    },
+}
+
+new WComorWebsocketServer(opt)</code></pre>
 
 
 
@@ -720,7 +943,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入WebSocket伺服器所在port，預設8080</p></td>
+            <td class="description last"><p>輸入WebSocket伺服器所在port，須為1~65535之整數(字串型整數亦可)，未給取8080，給了而無效者(如0、70000、Infinity、'0x10'、1.5)拋錯而不取預設；不寫回opt</p></td>
         </tr>
 
     
@@ -743,6 +966,8 @@
             
                 <td class="attributes">
                 
+                    &lt;optional><br>
+                
 
                 
 
@@ -756,7 +981,45 @@
                 </td>
             
 
-            <td class="description last"><p>輸入使用者身份認證函數，供伺服器端驗證之用，函數會傳入使用者端連線之token參數，回傳為Promise，resolve(true)為驗證通過，resolve(false)為驗證不通過</p></td>
+            <td class="description last"><p>輸入使用者身份認證函數，供伺服器端驗證之用，函數會傳入使用者端連線之token參數(握手時為網址參數經decodeURIComponent解碼者，每則訊息為其帶之token)，回傳為Promise，resolve(true)為驗證通過，resolve(false)為驗證不通過；reject、拋錯與回傳非Promise者皆視為驗證不通過；未給(undefined與null)則不驗證(全部通過)，給了而非函數者於建構時拋錯invalid opt.authenticate: must be a function(訊息固定、不含傳入之值，不改為不驗證)</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>filterFuncs</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入依token過濾可用函數名稱之函數，傳入(token, funcs)，funcs為全部函數名稱之複本，回傳為Promise，resolve為該token可用之函數名稱陣列；每次呼叫皆依該呼叫之token計算，過濾結果只對該token有效，且呼叫函數時亦以該結果驗證；reject、拋錯或回傳非陣列時，該次呼叫以錯誤回覆；未給(undefined與null)則全部函數皆可用，給了而非函數者於建構時拋錯invalid opt.filterFuncs: must be a function(訊息固定、不含傳入之值，不改為全部可用)</p></td>
         </tr>
 
     
@@ -796,7 +1059,163 @@
                 </td>
             
 
-            <td class="description last"><p>輸入伺服器端供使用者端呼叫之函數物件，各key為函數名稱，對應value為函數本體。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，預設{}</p></td>
+            <td class="description last"><p>輸入伺服器端供使用者端呼叫之函數物件，各key為函數名稱(只取自有之key)，對應value為函數本體(非函數者略過)。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，預設{}</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>onClientChange</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入使用者端連線數變更時之回呼函數，傳入(clients, opt)，clients為當下連線之複本陣列，其拋錯或回傳被拒絕之Promise時不影響連線與請求，改交funLog回報(reason為'onClientChange')</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>maxMessageBytes</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Integer</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>104857600</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入單則訊息之接收上限(位元組)，傳給ws之maxPayload，須為正整數，無效取預設104857600(與ws之預設相同)；超過者該連線被關閉(碼1009)</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否於opt出現非預期輸入時輸出警告，須恰為true才生效，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入警告與執行期失敗之輸出函數，格式為(msg, { fn, reason, key })=&gt;{}(執行期失敗之回報無key，見上)，其拋錯與回傳之rejection皆忽略，未給則用console.warn。opt無效之警告須opt.debug為true才輸出，執行期失敗之回報不受opt.debug影響</p></td>
         </tr>
 
     
@@ -848,7 +1267,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 13 2026 15:43:07 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 15 2026 08:52:52 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

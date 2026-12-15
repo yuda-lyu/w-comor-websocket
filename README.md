@@ -13,22 +13,19 @@ A websocket communicator in nodejs and browser. Mapping functions from nodejs to
 
 ## 何時用 / 不適用
 - 適用:不引入socket.io、MQTT或hapi,只用WebSocket(伺服端與Node.js使用端用`ws`,瀏覽器用內建WebSocket)像呼叫本地函數一樣呼叫Node.js伺服端函數(輸入為單一物件)
-- 適用:使用端與伺服端在同一台機器,且伺服端開8080埠(現版使用端之連線位址固定,見不適用第1條)
-- 不適用:使用端要連`ws://localhost:8080`以外之位址,或以token驗證身分:現版`opt.url`與`opt.token`未傳給連線層(固定連`ws://localhost:8080`,連線階段之token固定為`*`)
-- 不適用:伺服端函數可能拒絕、拋錯或回傳假值(`0`、`false`、空字串、`null`、`undefined`),或連線可能中斷:現版該呼叫之Promise永不resolve或reject;函數拒絕或拋錯時,伺服端行程另因未處理之rejection而終止
-- 不適用:伺服端之埠可被不受信任之對象連到
-- 不適用:依token限制各使用者可呼叫之函數(現版`filterFuncs`之結果未依token區分)
+- 適用:使用端以`opt.url`連到伺服端,以`opt.token`驗證身分(`authenticate`),並依token限制可呼叫之函數(`filterFuncs`);每次呼叫之Promise必定resolve或reject,伺服端函數拒絕、拋錯或回傳假值(`0`、`false`、空字串、`null`、`undefined`)皆可正確回到使用端
+- 適用:伺服端之埠會被不可信之使用端連到時,遠端傳來之任何訊息或不合規之框,皆不會使伺服端行程結束,僅該連線被關閉或該則訊息被忽略
+- 不適用:需要TLS(wss)或連線速率限制:伺服端不提供,須置於提供這些功能之前置代理之後
+- 不適用:使用端要主動關閉連線:使用端沒有`close()`,連線中斷後固定每1秒自動重連
 - 不適用:使用端要接收伺服端廣播,請用`w-converws`
-
-不適用第1至4條之情形,請改用`w-comor-socketio`或`w-comor-hapi`。
 
 ## API 一覽
 <!-- wpt:api:start -->
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WComorWebsocketClient | opt, [opt.url], [opt.token], opt.open, opt.close, opt.error, opt.reconn | 建立WebSocket使用者(Node.js與Browser)端物件 |
-| WComorWebsocketServer | opt, [opt.port], opt.authenticate, [opt.funcs] | 建立WebSocket伺服器 |
+| WComorWebsocketClient | opt, [opt.url], [opt.token], opt.open, opt.close, opt.error, opt.reconn, [opt.debug], [opt.funLog] | 建立WebSocket使用者(Node.js與Browser)端物件 |
+| WComorWebsocketServer | opt, [opt.port], [opt.authenticate], [opt.filterFuncs], [opt.funcs], [opt.onClientChange], [opt.maxMessageBytes], [opt.debug], [opt.funLog] | 建立WebSocket伺服器 |
 
 <!-- wpt:api:end -->
 
@@ -281,14 +278,14 @@ import WComorWebsocketClient from 'w-comor-websocket/dist/w-comor-websocket-clie
 
 //伺服端
 new WComorWebsocketServer({
-    port: 8080, //使用端固定連8080埠
+    port: 8080,
     funcs: {
         add: async ({ p1, p2 }) => p1 + p2,
     },
 })
 
-//使用端, opt須給物件
-new WComorWebsocketClient({})
+//使用端, url與token未給時分別取'ws://localhost:8080'與'*'
+new WComorWebsocketClient({ url: 'ws://localhost:8080' })
     .then(async (wo) => {
         let r = await wo.add({ p1: 1, p2: 2 })
         console.log(r)
@@ -296,6 +293,28 @@ new WComorWebsocketClient({})
         process.exit(0) //示範用: 伺服端與使用端未提供停止方法
     })
 ```
+
+呼叫失敗時Promise以`Error`拒絕,依`err.code`區分:
+
+| `err.code` | 情形 |
+| --- | --- |
+| `W_COMOR_REMOTE_ERROR` | 伺服端函數拒絕或拋錯;`err.message`為伺服端回傳之訊息(已遮蔽網址帳密、`password=`與`token=`後之值),`err.remoteName`與`err.remoteCode`為伺服端錯誤之名稱與代碼(有才有) |
+| `W_COMOR_INVALID_INPUT` | 輸入無法序列化(如BigInt、循環參照),不送出 |
+| `W_COMOR_DISCONNECTED` | 已送出而等待回覆時連線中斷,或呼叫當下尚未連線(含中斷後重連期間,不排隊、不於重連後重送) |
+
+## Breaking changes
+相對於1.1.67(僅列行為改變,傳輸格式`token`、`_id`、`func`、`input`、`output`、`wo`之形狀、1秒重連間隔與函數簽章不變):
+
+* 使用端`opt.url`與`opt.token`給了即用於連線與每則訊息(原固定連`ws://localhost:8080`、握手token固定為`*`);未給或非非空字串者取`ws://localhost:8080`與`*`。握手網址之token由本套件以`encodeURIComponent`編碼,伺服端解碼,故含`=`、`&`、`%`、`+`與中文之token可往返;舊版使用端(未編碼)連到新伺服端時,字面之`+`保持為`+`,但含`&`或`%`之未編碼token無法往返;新版使用端連到未更新之舊版伺服端時,含需編碼字元之token因舊版伺服端不解碼而無法還原(單純字元之token不受影響)。`opt.url`須不含查詢參數與`#`(下層以`/?token=`串接);含孤立之代理碼元(無法編碼)之token視為未給。
+* 使用端之每次呼叫必定落定:回覆帶該次呼叫之`_id`即落定,`output`為`0`、`false`、空字串、`null`者原樣resolve,函數回傳`undefined`者resolve為`undefined`(原先永不落定);伺服端函數拒絕或拋錯者以`W_COMOR_REMOTE_ERROR`拒絕(原先伺服端行程因未處理之rejection而結束);連線中斷時進行中之呼叫與連線中斷時發出之呼叫以`W_COMOR_DISCONNECTED`拒絕。
+* 伺服端遠端輸入不使行程結束:每條連線先掛`error`;非一般物件之訊息(`null`、數字、字串、布林、陣列、無法解析者)忽略;函數與`onClientChange`之拋錯、拒絕皆被接住;無法序列化之回覆改以固定錯誤回覆;埠被占用等啟動失敗改交`opt.funLog(msg, { fn, reason: 'start' })`,未給則`console.warn`。`Server running at`改於實際開始監聽後才輸出。
+* 驗證:`authenticate`拋錯、reject、回傳非Promise者皆視為驗證不通過(握手以401拒絕,每則訊息回固定錯誤);`authenticate`或`filterFuncs`給了而非函數者於建構時拋錯(原先靜默不驗證);`undefined`與`null`視為未給。
+* 函數清單依token計算並於呼叫時驗證:共用清單不被改寫,`filterFuncs`收到全部名稱之複本,其結果與`opt.funcs`自有之函數名稱取交集;`func`須為非空字串,清單外者(含原型鏈名稱、非函數值)一律回`can not find function`。
+* 錯誤訊息為固定詞彙(`can not authenticate token`、`can not find function`、`can not serialize output`),不含token、函數名稱與輸入。
+* `opt.port`給了而無效者(如`0`、`70000`、`'abc'`、`1.5`、`Infinity`)於建構時拋錯,未給取8080,不寫回呼叫端之`opt`;`opt`須為一般物件,否則建構時拋錯。
+* 新增伺服端`opt.maxMessageBytes`(單則訊息接收上限,預設104857600,傳給ws之`maxPayload`):超過者該連線被關閉(碼1009)。
+* 使用端`opt`於建立時讀取一次且不寫回;`opt`未給亦可建立;`open`、`close`、`error`、`reconn`非函數者略過。伺服端`authenticate`、`filterFuncs`、`onClientChange`與使用端各回呼皆於建立時讀取後直接呼叫,函數內之`this`不再是`opt`(原為`opt.xxx(...)`之呼叫形式)。
+* 舊版使用端連到新伺服端時,伺服端函數失敗之回覆(`{ err, name, code }`加`reject`旗標)被舊版使用端當成一般結果resolve,升級使用端才會收到拒絕。
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-comor-websocket/global.html).
