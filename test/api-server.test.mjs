@@ -35,6 +35,49 @@ async function finish(srv) {
 }
 
 
+//isCall, 子行程回報之函數被執行事件(pub函數於其authenticate通過之後才執行)
+function isCall(name) {
+    return function(e) {
+        return e.ev === 'call' && e.name === name
+    }
+}
+
+
+//isAuthEvent, 子行程回報之authenticate被呼叫事件
+function isAuthEvent(e) {
+    return e.ev === 'auth'
+}
+
+
+//waitCount, 等子行程經stdout回報之某類事件累計至少n筆後才回傳; ws連線(握手之101、呼叫之回覆)與子行程之stdout為兩條通道, 無先後保證, ws端已見到open或回覆時事件行未必已被讀入, 故斷言事件前須先等其出現(不以固定延時、不重試; 事件經同一條stdout依序到達, 等到某筆即其前之事件皆已讀入)
+async function waitCount(srv, pred, n, msg) {
+    await waitUntil(function() {
+        return srv.count(pred) >= n
+    }, msg)
+}
+
+
+//authTokens, 等子行程回報之authenticate事件累計至少n筆後, 回傳至今全部authenticate事件之token(依序)
+async function authTokens(srv, n) {
+    await waitCount(srv, isAuthEvent, n, `${n} authenticate events`)
+    return srv.events.filter(isAuthEvent).map(function(e) {
+        return e.token
+    })
+}
+
+
+//flushEvents, 取事件筆數之基準值前, 或斷言某事件「未出現」前, 先同步子行程之stdout: 經連線c送出一則getFuncs(token為本次獨有之標記, 使其authenticate事件可辨), 等該標記之事件出現(同一條stdout依序到達, 其前所有事件皆已讀入; 該連線上先前請求所引發之事件, 於其回覆之前即已輸出, 故必在標記事件之前)
+let flushSeq = 0
+async function flushEvents(srv, c) {
+    flushSeq++
+    let tk = `flush-${flushSeq}`
+    await c.rpc('getFuncs', null, tk)
+    await waitCount(srv, function(e) {
+        return isAuthEvent(e) && e.token === tk
+    }, 1, `flush marker ${tk}`)
+}
+
+
 //single, 起一個伺服器、執行案、斷言健康後結束
 async function single(cfg, fn) {
     let srv = await boot(cfg)
@@ -127,10 +170,9 @@ describe('api-server', function() {
                     let r = await c.rpc('pub', null, 'u')
                     assert.strictEqual(r.output, 'pub')
                     assert.strictEqual(c.msgs.length, 1, 'only the valid call is answered')
-                    //authenticate只被呼叫2次: 握手與該合法呼叫
-                    assert.strictEqual(srv.count(function(e) {
-                        return e.ev === 'auth'
-                    }), 2)
+                    //authenticate只被呼叫2次: 握手與該合法呼叫; 先等該合法呼叫之函數被執行事件(其前之authenticate事件皆已讀入, 垃圾訊息若呼叫了authenticate其事件亦在其前)再斷言總數
+                    await waitCount(srv, isCall('pub'), 1, 'pub call event')
+                    assert.strictEqual(srv.count(isAuthEvent), 2)
                     c.close()
                 })
             })
@@ -554,11 +596,13 @@ describe('api-server', function() {
                 assert.strictEqual(h.ok, false)
                 assert.strictEqual(h.statusCode, 401)
                 let c = await openWs(srv.port, 'u')
+                await flushEvents(srv, c)
                 let before = srv.count(function(e) {
                     return e.ev === 'call'
                 })
                 let r = await c.rpc('adm', null, t)
                 assert.deepStrictEqual(r.output, { err: 'can not authenticate token' })
+                await flushEvents(srv, c)
                 assert.strictEqual(srv.count(function(e) {
                     return e.ev === 'call'
                 }), before, 'adm not run')
@@ -657,6 +701,12 @@ describe('api-server', function() {
             })
         }
 
+        //adminRunsSettled, 先同步子行程之stdout再取筆數: 基準值不被前序案遲到之事件污染, 「未執行」之斷言亦不因事件遲到而假綠
+        async function adminRunsSettled() {
+            await flushEvents(srv, c)
+            return adminRuns()
+        }
+
         it('getFuncs: 只含opt.funcs自有且為函數之鍵(不含非函數值、物件、繼承之函數、原型鏈名稱)', async function() {
             let r = await c.rpc('getFuncs', null, 'u')
             assert.deepStrictEqual(r.output, { sys: 'sys', funcs: ALL })
@@ -665,19 +715,24 @@ describe('api-server', function() {
         it('guest之清單被篩除, 且guest呼叫被篩除之函數得固定錯誤、函數未被執行', async function() {
             let r = await c.rpc('getFuncs', null, 'guest')
             assert.deepStrictEqual(r.output.funcs, ['pub'])
-            let before = adminRuns()
+            let before = await adminRunsSettled()
             let r2 = await c.rpc('adm', null, 'guest')
             assert.deepStrictEqual(r2.output, { err: 'can not find function' })
-            assert.strictEqual(adminRuns(), before)
+            assert.strictEqual(await adminRunsSettled(), before)
         })
 
         it('guest查過清單後, 一般token之清單與呼叫不受影響(共用名單不被改寫)', async function() {
             await c.rpc('getFuncs', null, 'guest')
             let r = await c.rpc('getFuncs', null, 'u')
             assert.deepStrictEqual(r.output.funcs, ALL)
-            let before = adminRuns()
+            let before = await adminRunsSettled()
             let r2 = await c.rpc('adm', null, 'u')
             assert.strictEqual(r2.output, 'ADMIN-RAN')
+
+            //函數被執行之事件經子行程之stdout回報, 與ws回覆分屬兩條通道, 先等其出現再斷言筆數
+            await waitUntil(function() {
+                return adminRuns() >= before + 1
+            }, 'adm call event')
             assert.strictEqual(adminRuns(), before + 1)
         })
 
@@ -702,9 +757,13 @@ describe('api-server', function() {
             assert.deepStrictEqual(r.output.funcs, [])
             let r2 = await c.rpc('getFuncs', null, 'u')
             assert.deepStrictEqual(r2.output.funcs, ALL)
-            assert.ok(srv.events.some(function(e) {
+
+            //filterFuncs被呼叫之事件經子行程之stdout回報, 與ws回覆分屬兩條通道, 先等其出現再斷言內容
+            let isMutateFilter = function(e) {
                 return e.ev === 'filter' && e.token === 'mutate' && e.isArr === true && e.n === ALL.length
-            }))
+            }
+            await waitCount(srv, isMutateFilter, 1, 'filter event of the mutate token')
+            assert.ok(srv.events.some(isMutateFilter))
         })
 
         it('filterFuncs回傳之名稱與opt.funcs取交集(不存在者、原型鏈名稱、非字串元素皆剔除)', async function() {
@@ -719,11 +778,11 @@ describe('api-server', function() {
         ;['fnonarr', 'fnull'].forEach(function(t) {
             it(`filterFuncs回傳非陣列(${t}): 該次呼叫以錯誤回覆, 不執行函數, 行程不結束`, async function() {
                 for (let f of ['getFuncs', 'adm']) {
-                    let before = adminRuns()
+                    let before = await adminRunsSettled()
                     let r = await c.rpc(f, null, t)
                     assert.deepStrictEqual(r.output, { err: 'invalid filterFuncs result: must be an array', name: 'Error' })
                     assert.strictEqual(r.reject, true)
-                    assert.strictEqual(adminRuns(), before)
+                    assert.strictEqual(await adminRunsSettled(), before)
                 }
             })
         })
@@ -751,11 +810,13 @@ describe('api-server', function() {
         let nonStr = [['陣列(含可用函數名稱)', ['pub']], ['空陣列', []], ['物件', { a: 1 }], ['數字', 5], ['null', null], ['true', true], ['0', 0]]
         nonStr.forEach(function([name, v]) {
             it(`func為${name}: 不被當成函數名稱, 回固定之找不到函數訊息, 函數未被執行`, async function() {
+                await flushEvents(srv, c)
                 let before = srv.count(function(e) {
                     return e.ev === 'call'
                 })
                 let r = await c.rpc(v, null, 'u')
                 assert.deepStrictEqual(r.output, { err: 'can not find function' })
+                await flushEvents(srv, c)
                 assert.strictEqual(srv.count(function(e) {
                     return e.ev === 'call'
                 }), before)
@@ -866,12 +927,10 @@ describe('api-server', function() {
                 let c = await openWs(srv.port, t)
                 let r = await c.rpc('pub', null, t)
                 assert.strictEqual(r.output, 'pub')
-                let seen = srv.events.filter(function(e) {
-                    return e.ev === 'auth'
-                }).map(function(e) {
-                    return e.token
-                })
-                assert.deepStrictEqual(seen, [t, t])
+
+                //authenticate事件經子行程之stdout回報, 與ws之握手與回覆分屬兩條通道: 先等該呼叫之函數被執行事件(其前之authenticate事件皆已讀入)再斷言內容
+                await waitCount(srv, isCall('pub'), 1, 'pub call event')
+                assert.deepStrictEqual(await authTokens(srv, 2), [t, t])
                 c.close()
                 await finish(srv)
             })
@@ -883,12 +942,7 @@ describe('api-server', function() {
             it(`舊版使用者端未編碼之token ${JSON.stringify(t)}: 握手收到相同值`, async function() {
                 let srv = await boot({})
                 let c = await openWs(srv.port, t, { query: `?token=${t}` })
-                let seen = srv.events.filter(function(e) {
-                    return e.ev === 'auth'
-                }).map(function(e) {
-                    return e.token
-                })
-                assert.deepStrictEqual(seen, [t])
+                assert.deepStrictEqual(await authTokens(srv, 1), [t])
                 c.close()
                 await finish(srv)
             })
@@ -900,11 +954,9 @@ describe('api-server', function() {
                 srv.events.length = 0
                 let c = await openWs(srv.port, 'u', { query: q })
                 c.close()
-                assert.deepStrictEqual(srv.events.filter(function(e) {
-                    return e.ev === 'auth'
-                }).map(function(e) {
-                    return e.token
-                }), [''], q)
+
+                //authenticate事件經子行程之stdout回報, 與握手之101分屬兩條通道: 先等其出現再斷言(每輪開始前清空事件, 上一輪之事件已於其輪內等到, 不會遲到而混入)
+                assert.deepStrictEqual(await authTokens(srv, 1), [''], q)
             }
             await finish(srv)
         })
@@ -913,12 +965,7 @@ describe('api-server', function() {
             let srv = await boot({})
             let c = await openWs(srv.port, 'u', { query: '/?token=x' })
             c.close()
-            let seen = srv.events.filter(function(e) {
-                return e.ev === 'auth'
-            }).map(function(e) {
-                return e.token
-            })
-            assert.deepStrictEqual(seen, [''])
+            assert.deepStrictEqual(await authTokens(srv, 1), [''])
             await healthy(srv)
             await finish(srv)
         })
@@ -1066,9 +1113,11 @@ describe('api-server', function() {
             for (let [v, expected] of cases) {
                 let s = await boot({ opt: { maxMessageBytes: v } })
                 let c = await openWs(s.port, 'u')
-                let e = s.events.find(function(x) {
+
+                //upgrade事件經子行程之stdout回報, 與握手之101分屬兩條通道: 先等其出現再斷言內容
+                let e = await s.waitEvent(function(x) {
                     return x.ev === 'upgrade'
-                })
+                }, 'upgrade event')
                 assert.strictEqual(e.maxPayload, expected, JSON.stringify(v))
                 c.close()
                 await finish(s)

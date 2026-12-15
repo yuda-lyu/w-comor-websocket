@@ -305,7 +305,10 @@ new WComorWebsocketClient({ url: 'ws://localhost:8080' })
 ## Breaking changes
 相對於1.1.67(僅列行為改變,傳輸格式`token`、`_id`、`func`、`input`、`output`、`wo`之形狀、1秒重連間隔與函數簽章不變):
 
-* 使用端`opt.url`與`opt.token`給了即用於連線與每則訊息(原固定連`ws://localhost:8080`、握手token固定為`*`);未給或非非空字串者取`ws://localhost:8080`與`*`。握手網址之token由本套件以`encodeURIComponent`編碼,伺服端解碼,故含`=`、`&`、`%`、`+`與中文之token可往返;舊版使用端(未編碼)連到新伺服端時,字面之`+`保持為`+`,但含`&`或`%`之未編碼token無法往返;新版使用端連到未更新之舊版伺服端時,含需編碼字元之token因舊版伺服端不解碼而無法還原(單純字元之token不受影響)。`opt.url`須不含查詢參數與`#`(下層以`/?token=`串接);含孤立之代理碼元(無法編碼)之token視為未給。
+* 使用端`opt.url`與`opt.token`給了即用於連線與每則訊息(原固定連`ws://localhost:8080`、握手token固定為`*`);未給或非非空字串者取`ws://localhost:8080`與`*`。握手網址之token由下層`w-websocket-client`以`encodeURIComponent`編碼(本套件傳原值,不自行編碼),伺服端解碼,故含空白、`=`、`&`、`#`、`%`、`+`、`/`、`?`、中文與emoji之token可往返(每則訊息帶原值);舊版使用端(未編碼)連到新伺服端時,字面之`+`保持為`+`,但含`&`或`%`之未編碼token無法往返;新版使用端連到未更新之舊版伺服端時,含需編碼字元之token因舊版伺服端不解碼而無法還原(單純字元之token不受影響)。`opt.url`可含路徑與既有查詢(路徑與其他查詢保留,既有之`token`參數被取代,不再強加尾斜線),不得含片段(`#`之後有內容者,如`#frag`),此類無法建立連線之網址之處置見後文。
+* 使用端`opt.token`給了而無效(非字串、空字串、含孤立代理碼元而無法編碼者)時,建構所回傳之Promise以`Error('invalid opt.token: must be a non-empty well-formed string')`reject(訊息不含傳入之值,不另加`code`),不建立任何連線、不起重連計時器;原先改用`*`連線。未給(`undefined`、`null`)仍取預設`*`。`opt`本身非一般物件(陣列、函數、類別實例等)時亦以`Error('invalid opt: must be a readable object')`reject(原先視為未給而連預設網址)。
+* 使用端首次建構時下層無法建立連線(`opt.url`無法解析、含片段、為相對網址或`ws`與`wss`以外之協定等設定錯誤,重試不會自癒)時,建構所回傳之Promise以`Error('invalid opt.url: can not create a connection')`reject(訊息不回顯網址,不另加`code`),不建立連線、不起重連計時器、不通知`reconn`;原先每約1秒`reconn`重試而Promise永不落定。連線被拒、DNS失敗、握手被拒等經`error`與`close`事件者不受影響,仍每次失敗重連一次。
+* 使用端一次連線失敗只觸發一次重連:下層`w-websocket-client`於`error`之後不再強制`close()`,由`ws`與瀏覽器自行觸發`close`,重連只由`close`觸發(間隔仍為1秒);`opt.error`收到之錯誤物件不變。
 * 使用端之每次呼叫必定落定:回覆帶該次呼叫之`_id`即落定,`output`為`0`、`false`、空字串、`null`者原樣resolve,函數回傳`undefined`者resolve為`undefined`(原先永不落定);伺服端函數拒絕或拋錯者以`W_COMOR_REMOTE_ERROR`拒絕(原先伺服端行程因未處理之rejection而結束);連線中斷時進行中之呼叫與連線中斷時發出之呼叫以`W_COMOR_DISCONNECTED`拒絕。
 * 伺服端遠端輸入不使行程結束:每條連線先掛`error`;非一般物件之訊息(`null`、數字、字串、布林、陣列、無法解析者)忽略;函數與`onClientChange`之拋錯、拒絕皆被接住;無法序列化之回覆改以固定錯誤回覆;埠被占用等啟動失敗改交`opt.funLog(msg, { fn, reason: 'start' })`,未給則`console.warn`。`Server running at`改於實際開始監聽後才輸出。
 * 驗證:`authenticate`拋錯、reject、回傳非Promise者皆視為驗證不通過(握手以401拒絕,每則訊息回固定錯誤);`authenticate`或`filterFuncs`給了而非函數者於建構時拋錯(原先靜默不驗證);`undefined`與`null`視為未給。

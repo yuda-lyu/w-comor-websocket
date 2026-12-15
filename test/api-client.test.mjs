@@ -2,8 +2,11 @@
 //案名前綴對應規則帳本(sgud/rule/rulebook.md): 〈C1〉連線設定 〈C2〉呼叫必落定 〈C3〉重連 〈C4〉函數綁定 〈C5〉回呼 〈C6〉與本套件伺服器之端對端
 //使用者端尚無close(): 每個測試結束時由trackReconn清除其1秒重連計時器並暫停排程, 夾具伺服器隨之關閉, 使行程能自然結束
 import assert from 'assert'
+import fs from 'fs'
+import path from 'path'
+import { fileURLToPath, pathToFileURL } from 'url'
 import {
-    loadClient, startFixture, funcsReply, startChild, killAll, freePort, WebSocket,
+    srcFile, loadClient, startFixture, funcsReply, startChild, killAll, freePort, WebSocket,
     wait, waitUntil, watchUnhandled, spyEvem, spyHttpRequest, spyPendings, trackReconn, settle, stillPending
 } from './tools/comorWsTools.mjs'
 
@@ -144,9 +147,10 @@ describe('api-client', function() {
 
     describe('〈C1〉連線設定: url與token給了即用於握手與每則訊息, 不寫回opt', function() {
 
-        let tokens = ['abc', 'a=b', 'a&b', '100%', '%41', 'a+b', 'a b', '中文token', '日本語=&%+ 😀', '?x#y', '=', '&', '%', '+', 'x=1&token=2', ' lead', 'trail ', '*']
+        //握手網址之token由下層w-websocket-client以encodeURIComponent編碼(本套件傳原值, 不自行編碼, 否則雙重編碼), 期望值於測試內以encodeURIComponent獨立算出
+        let tokens = ['abc', 'a=b', 'a&b', '100%', '%41', 'a+b', 'a b', '中文token', '日本語=&%+ 😀', '?x#y', '=', '&', '%', '+', 'x=1&token=2', ' lead', 'trail ', '*', '/', '?', '#', '😀', ' ', 'a/b?c#d']
         tokens.forEach(function(t) {
-            it(`token "${t}": 握手網址帶encodeURIComponent後之值(解碼得原值), 每則訊息帶原值`, async function() {
+            it(`token "${t}": 握手網址帶encodeURIComponent後之值(只編碼一次, 解碼得原值), 每則訊息帶原值`, async function() {
                 let f = await serve({
                     echo: function(wsc, msg) {
                         reply(wsc, msg, { output: msg.input })
@@ -165,10 +169,72 @@ describe('api-client', function() {
             })
         })
 
-        //孤立之代理碼元無法經encodeURIComponent編碼(拋URIError), 與其他無效值同: 視為未給
-        let lone = String.fromCharCode(0xD800)
-        let badTokens = [['未給', undefined], ['null', null], ['空字串', ''], ['數字', 123], ['0', 0], ['true', true], ['物件', {}], ['陣列', ['x']], ['函數', function() {}], ['孤立之高代理碼元', lone], ['含孤立低代理碼元之文字', 'ab' + String.fromCharCode(0xDC00) + 'cd']]
-        badTokens.forEach(function([name, v]) {
+        //url含路徑: 同一張token表, 路徑保留(不被強加尾斜線), token附於查詢
+        tokens.forEach(function(t) {
+            it(`url含路徑, token "${t}": 握手網址為/api?token=編碼值(只編碼一次), 每則訊息帶原值`, async function() {
+                let f = await serve({
+                    echo: function(wsc, msg) {
+                        reply(wsc, msg, { output: msg.input })
+                    },
+                })
+                let { wo } = await connect(`${f.url}/api`, { token: t })
+                assert.deepStrictEqual(await wo.echo({ a: 1 }), { a: 1 })
+                assert.strictEqual(f.requests.length, 1)
+                assert.strictEqual(f.requests[0], `/api?token=${encodeURIComponent(t)}`)
+                assert.strictEqual(new URL(f.requests[0], 'http://x').searchParams.get('token'), t)
+                for (let m of f.msgs) {
+                    assert.strictEqual(m.token, t)
+                }
+            })
+        })
+
+        //url含路徑與既有查詢: 路徑與其他查詢保留, 既有之token參數被取代(握手只帶一個token), 期望值逐案以字面寫出
+        let tkSp = 'a b+c'
+        let tkEnc = 'a%20b%2Bc'
+        let urlForms = [
+            ['/api', `/api?token=${tkEnc}`],
+            ['/api/', `/api/?token=${tkEnc}`],
+            ['/a/b?x=1', `/a/b?x=1&token=${tkEnc}`],
+            ['?x=1', `/?x=1&token=${tkEnc}`],
+            ['?token=old', `/?token=${tkEnc}`],
+            ['/api?x=1&token=old&y=2', `/api?x=1&y=2&token=${tkEnc}`],
+            ['/api?token=old&token=old2&z=%20', `/api?z=%20&token=${tkEnc}`],
+        ]
+        urlForms.forEach(function([suffix, expected]) {
+            it(`url含路徑與既有查詢 ${suffix}: 握手網址為${expected}, 伺服端取得之token為原值, 每則訊息帶原值`, async function() {
+                let f = await serve({
+                    echo: function(wsc, msg) {
+                        reply(wsc, msg, { output: msg.input })
+                    },
+                })
+                let { wo } = await connect(`${f.url}${suffix}`, { token: tkSp })
+                assert.deepStrictEqual(await wo.echo({ a: 1 }), { a: 1 })
+                assert.strictEqual(f.requests.length, 1)
+                assert.strictEqual(f.requests[0], expected)
+                assert.deepStrictEqual(new URL(f.requests[0], 'http://x').searchParams.getAll('token'), [tkSp])
+                for (let m of f.msgs) {
+                    assert.strictEqual(m.token, tkSp)
+                }
+            })
+        })
+
+        it('未給token而url含路徑: 握手網址之token為預設*, 每則訊息帶*', async function() {
+            let f = await serve({
+                echo: function(wsc, msg) {
+                    reply(wsc, msg, { output: 'ok' })
+                },
+            })
+            let { wo } = await connect(`${f.url}/api?x=1`)
+            assert.strictEqual(await wo.echo(null), 'ok')
+            assert.strictEqual(f.requests[0], '/api?x=1&token=*')
+            for (let m of f.msgs) {
+                assert.strictEqual(m.token, '*')
+            }
+        })
+
+        //token未給(undefined、null): 維持預設*, 握手與每則訊息皆帶(裁示: 未給取預設, 與現況同)
+        let unsetTokens = [['未給', undefined], ['null', null]]
+        unsetTokens.forEach(function([name, v]) {
             it(`token為${name}: 視為未給, 握手與每則訊息皆用預設*`, async function() {
                 let f = await serve({
                     echo: function(wsc, msg) {
@@ -180,6 +246,108 @@ describe('api-client', function() {
                 assert.strictEqual(f.requests[0], '/?token=*')
                 for (let m of f.msgs) {
                     assert.strictEqual(m.token, '*')
+                }
+            })
+        })
+
+        //給了而不是可編碼之非空字串(非字串、空字串、含孤立代理碼元者無法經encodeURIComponent編碼): 建構所回傳之Promise以rd.strict所拋之錯誤reject, 訊息為固定詞彙不含傳入之值, 不建立任何連線亦不起重連計時器
+        let lone = String.fromCharCode(0xD800)
+        let secret = 'SECRET-VALUE-7741'
+        let badTokens = [['空字串', ''], ['數字', 123], ['0', 0], ['false', false], ['NaN', NaN], ['true', true], ['物件', {}], ['陣列', ['x']], ['函數', function() {}], ['Symbol', Symbol('s')], ['孤立之高代理碼元', lone], ['含孤立低代理碼元之文字', 'ab' + String.fromCharCode(0xDC00) + 'cd'], ['含孤立代理碼元之機密字串', secret + lone]]
+        let tcpCount = function() {
+            return process.getActiveResourcesInfo().filter(function(s) {
+                return s === 'TCPSocketWrap' || s === 'TCPConnectWrap'
+            }).length
+        }
+        badTokens.forEach(function([name, v]) {
+            it(`token為${name}: 建構所回傳之Promise以固定訊息reject, 不建立連線(下層未被呼叫)、不起重連計時器、不呼叫任何回呼`, async function() {
+                let f = await serve({})
+                let spy = spyHttpRequest(f.port, f.port) //記錄連往夾具埠之連線嘗試(ws建構時即同步呼叫http.request)
+                try {
+                    let rec = { open: 0, close: 0, error: 0, reconn: 0 }
+                    let tcp0 = tcpCount()
+                    let pm = new Client({
+                        url: f.url,
+                        token: v,
+                        open: function() {
+                            rec.open++
+                        },
+                        close: function() {
+                            rec.close++
+                        },
+                        error: function() {
+                            rec.error++
+                        },
+                        reconn: function() {
+                            rec.reconn++
+                        },
+                    })
+                    assert.ok(pm instanceof Promise, 'a Promise is returned, not thrown')
+                    assert.strictEqual(spy.calls.length, 0, 'no connection attempt at construction')
+                    assert.strictEqual(guard.pending(), 0, 'no reconnect timer at construction')
+                    let st = await settle(pm, 2000)
+                    assert.strictEqual(st.state, 'rejected')
+                    assert.ok(st.error instanceof Error)
+                    assert.strictEqual(st.error.message, 'invalid opt.token: must be a non-empty well-formed string')
+                    assert.strictEqual(st.error.code, undefined, 'no code is added')
+                    assert.strictEqual(st.error.message.includes(secret), false)
+
+                    //否定觀察窗: 其後仍無連線嘗試、無重連計時器、無回呼
+                    await wait(150)
+                    assert.strictEqual(spy.calls.length, 0)
+                    assert.strictEqual(f.requests.length, 0)
+                    assert.strictEqual(guard.pending(), 0)
+                    assert.ok(tcpCount() <= tcp0, 'no tcp connection is created')
+                    assert.deepStrictEqual(rec, { open: 0, close: 0, error: 0, reconn: 0 })
+                }
+                finally {
+                    spy.restore()
+                }
+            })
+        })
+
+        it('token之取值拋錯: 同為給了而無效, 以固定訊息reject(不含存取器拋出之訊息), 不建立連線', async function() {
+            let f = await serve({})
+            let spy = spyHttpRequest(f.port, f.port)
+            try {
+                let opt = { url: f.url }
+                Object.defineProperty(opt, 'token', {
+                    enumerable: true,
+                    get() {
+                        throw new Error(secret)
+                    },
+                })
+                let st = await settle(new Client(opt), 2000)
+                assert.strictEqual(st.state, 'rejected')
+                assert.strictEqual(st.error.message, 'invalid opt.token: must be a non-empty well-formed string')
+                await wait(100)
+                assert.strictEqual(spy.calls.length, 0)
+                assert.strictEqual(guard.pending(), 0)
+            }
+            finally {
+                spy.restore()
+            }
+        })
+
+        //opt本身非一般物件(讀不到token, 無從判斷是否給了): 同樣以rd.strict所拋之錯誤reject, 不連預設之ws://localhost:8080
+        let revoked = Proxy.revocable({}, {})
+        revoked.revoke()
+        let badOpts = [['陣列', []], ['數字', 5], ['字串', 'ws://x'], ['函數', function() {}], ['類別實例', new (class Foo {})()], ['已撤銷之Proxy(讀取即拋錯)', revoked.proxy]]
+        badOpts.forEach(function([name, v]) {
+            it(`opt為${name}: 建構所回傳之Promise以固定訊息reject, 不建立連線與重連計時器`, async function() {
+                let f = await serve({})
+                let spy = spyHttpRequest(f.port) //預設埠8080
+                try {
+                    let st = await settle(new Client(v), 2000)
+                    assert.strictEqual(st.state, 'rejected')
+                    assert.strictEqual(st.error.message, 'invalid opt: must be a readable object')
+                    await wait(100)
+                    assert.strictEqual(spy.calls.length, 0)
+                    assert.strictEqual(f.requests.length, 0)
+                    assert.strictEqual(guard.pending(), 0)
+                }
+                finally {
+                    spy.restore()
                 }
             })
         })
@@ -317,17 +485,29 @@ describe('api-client', function() {
             assert.deepStrictEqual(reads, { url: 1, token: 1 })
         })
 
-        it('opt.debug為true時: 無效之url、token與四個回呼各以固定詞彙警告並帶預設值說明(不含傳入之值)', async function() {
+        it('opt.debug為true時: 無效之url與四個回呼各以固定詞彙警告並帶預設值說明(不含傳入之值); token給了而無效不屬警告而是reject, 不經funLog', async function() {
 
             //同一tag與key每個行程只警告一次, 故本案須為本檔唯一以debug為true建立使用端者
             let f = await serve({})
             let spy = spyHttpRequest(f.port)
             let msgs = []
-            let secret = 'SECRET-VALUE-7741'
             try {
-                let st = await settle(new Client({
+
+                //token無效(strict)者reject, 其前不輸出任何警告(token先於其他鍵讀取, 不消耗其他鍵之警告額度)
+                let bad = await settle(new Client({
                     url: 5,
                     token: String.fromCharCode(0xD800),
+                    debug: true,
+                    funLog: function(m) {
+                        msgs.push(m)
+                    },
+                }), 2000)
+                assert.strictEqual(bad.state, 'rejected')
+                assert.strictEqual(bad.error.message, 'invalid opt.token: must be a non-empty well-formed string')
+                assert.deepStrictEqual(msgs, [])
+
+                let st = await settle(new Client({
+                    url: 5,
                     open: secret,
                     close: secret,
                     error: secret,
@@ -345,7 +525,6 @@ describe('api-client', function() {
             let tag = '[w-comor-websocket WComorWebsocketClient]'
             assert.deepStrictEqual(msgs, [
                 `${tag} invalid opt.url: must be a non-empty string, using default ws://localhost:8080`,
-                `${tag} invalid opt.token: must be a non-empty well-formed string, using default *`,
                 `${tag} invalid opt.open: must be a function, using default none`,
                 `${tag} invalid opt.close: must be a function, using default none`,
                 `${tag} invalid opt.error: must be a function, using default none`,
@@ -887,23 +1066,272 @@ describe('api-client', function() {
             assert.strictEqual(await st.value.f(null), 'up')
         })
 
-        it('網址無法建立連線(下層回傳error物件, 如網址不合法): 不拋錯, 每約1秒通知reconn並重試, 不開啟連線, 主Promise維持等待', async function() {
-            let rec = { open: [], reconn: [] }
+        //failLog, 建立使用端並依序記錄error、close、reconn之事件與時刻(重連計時器由trackReconn於測試結束時清除)
+        function failLog(url) {
+            let log = []
+            let at = {}
+            function rec(name) {
+                log.push(name)
+                if (at[name] === undefined) {
+                    at[name] = []
+                }
+                at[name].push(Date.now())
+            }
             let pm = new Client({
-                url: 'not a url',
+                url,
+                token: 'u',
                 open: function() {
-                    rec.open.push(Date.now())
+                    rec('open')
+                },
+                close: function() {
+                    rec('close')
+                },
+                error: function() {
+                    rec('error')
                 },
                 reconn: function() {
-                    rec.reconn.push(Date.now())
+                    rec('reconn')
                 },
             })
+            return { pm, log, at }
+        }
+
+        //checkOneReconnPerFailure, 一次連線失敗恰觸發一次重連: 事件序列為(error, close, reconn)之循環(下層於error之後不再強制close, 由ws自行觸發close恰一次, 重連只掛在close), 且第k次重連不早於首次close後k秒
+        function checkOneReconnPerFailure(r) {
+            assert.deepStrictEqual(r.log.slice(0, 6), ['error', 'close', 'reconn', 'error', 'close', 'reconn'])
+            let cyc = ['error', 'close', 'reconn']
+            r.log.forEach(function(name, i) {
+                assert.strictEqual(name, cyc[i % 3], `event #${i} follows the error, close, reconn cycle (log: ${r.log.join(',')})`)
+            })
+            assert.ok(r.at.reconn[0] - r.at.close[0] >= 900, `first reconnect waits about 1s (got ${r.at.reconn[0] - r.at.close[0]}ms)`)
+            assert.ok(r.at.reconn[1] - r.at.close[0] >= 1900, `second reconnect comes about 2s after the first close (got ${r.at.reconn[1] - r.at.close[0]}ms)`)
+            assert.ok(r.at.reconn[1] - r.at.reconn[0] >= 900, `reconnects are about 1s apart (got ${r.at.reconn[1] - r.at.reconn[0]}ms)`)
+        }
+
+        it('一次連線失敗(連線被拒)只觸發一次重連: error之後接close, 重連只由close觸發, 觀察窗跨過一次重連間隔', async function() {
+            let port = await freePort()
+            let r = failLog(`ws://127.0.0.1:${port}`)
             await waitUntil(function() {
-                return rec.reconn.length >= 2
+                return r.at.reconn !== undefined && r.at.reconn.length >= 2
             }, 'two reconnect attempts', 10000)
-            assert.ok(rec.reconn[1] - rec.reconn[0] >= 900, `retry interval about 1s (got ${rec.reconn[1] - rec.reconn[0]}ms)`)
-            assert.strictEqual(rec.open.length, 0)
-            assert.strictEqual(await stillPending(pm), true)
+            checkOneReconnPerFailure(r)
+        })
+
+        it('一次連線失敗(伺服端401拒絕握手)只觸發一次重連: error之後接close, 每次嘗試握手一次, 重連只由close觸發', async function() {
+            let attempts = 0
+            let denied = false
+            let f = await startFixture(function() {}, {
+                verifyClient: function(info, cb) {
+                    attempts++
+                    cb(denied, 401, 'Unauthorized')
+                },
+            })
+            fixtures.push(f)
+            let r = failLog(f.url)
+            await waitUntil(function() {
+                return r.at.reconn !== undefined && r.at.reconn.length >= 2
+            }, 'two reconnect attempts', 10000)
+            checkOneReconnPerFailure(r)
+            assert.ok(attempts >= 2 && attempts <= r.at.reconn.length + 1, `each attempt handshakes once (attempts ${attempts}, reconn ${r.at.reconn.length})`)
+        })
+
+        //網址無法建立連線(下層回傳error物件): 無法解析、含非空片段(#frag; 僅尾端之空片段#可連)、相對網址、ws與wss以外之協定(ftp); 夾具伺服器開著而未收到任何握手, 證明確未連線
+        let unusableUrls = [
+            ['無法解析', function() {
+                return 'not a url'
+            }],
+            ['含片段(#frag)', function(f) {
+                return `${f.url}/p#frag`
+            }],
+            ['含查詢與片段', function(f) {
+                return `${f.url}/p?x=1#frag`
+            }],
+            ['相對網址', function() {
+                return '/relative'
+            }],
+            ['ftp協定', function(f) {
+                return `ftp://127.0.0.1:${f.port}/`
+            }],
+        ]
+        //首次建構即回error物件: 設定錯誤不會自癒(url於建構時讀一次), 建構所回傳之Promise以固定訊息reject(不回顯網址、無code)並停止重連(不起計時器、不呼叫reconn回呼、不呼叫其餘回呼); 連線被拒、握手被拒等走error與close事件者不受影響(上列〈C3〉兩案)
+        unusableUrls.forEach(function([name, mk]) {
+            it(`網址${name}(下層回傳error物件): 建構所回傳之Promise以固定訊息reject, 不連線(夾具未收到握手), 不起重連計時器, 不呼叫任何回呼`, async function() {
+                let f = await serve({})
+                let rec = { open: 0, close: 0, error: 0, reconn: 0 }
+                let url = mk(f)
+                let pm = new Client({
+                    url,
+                    open: function() {
+                        rec.open++
+                    },
+                    close: function() {
+                        rec.close++
+                    },
+                    error: function() {
+                        rec.error++
+                    },
+                    reconn: function() {
+                        rec.reconn++
+                    },
+                })
+                assert.ok(pm instanceof Promise, 'a Promise is returned, not thrown')
+                assert.strictEqual(guard.pending(), 0, 'no reconnect timer at construction')
+                let st = await settle(pm, 2000)
+                assert.strictEqual(st.state, 'rejected')
+                assert.ok(st.error instanceof Error)
+                assert.strictEqual(st.error.message, 'invalid opt.url: can not create a connection')
+                assert.strictEqual(st.error.code, undefined, 'no code is added')
+                assert.strictEqual(st.error.message.includes('frag'), false, 'the url is not echoed')
+
+                //否定觀察窗: 其後仍無重連計時器、無回呼、夾具未收到握手
+                await wait(150)
+                assert.strictEqual(guard.pending(), 0)
+                assert.deepStrictEqual(rec, { open: 0, close: 0, error: 0, reconn: 0 })
+                assert.strictEqual(f.requests.length, 0, 'no handshake reaches the fixture')
+            })
+        })
+
+        //逾過重連間隔(1秒)後仍0次reconn回呼: 以端到端之觀察補上無重連計時器之斷言(舊行為每約1秒一次)
+        it('網址無法建立連線: 逾過1秒重連間隔後仍0次reconn回呼, 重連計時器仍為0', async function() {
+            let f = await serve({})
+            let rec = { reconn: 0 }
+            let st = await settle(new Client({
+                url: `${f.url}/p#frag`,
+                reconn: function() {
+                    rec.reconn++
+                },
+            }), 2000)
+            assert.strictEqual(st.state, 'rejected')
+            await wait(1300)
+            assert.strictEqual(rec.reconn, 0)
+            assert.strictEqual(guard.pending(), 0)
+            assert.strictEqual(f.requests.length, 0)
+        })
+
+        //重連時才遇error物件或下層建構拋錯(公開API無法觸發: url於建立時讀一次, 重連時不變, 故以替身下層觸發): 只有首次建構(首次呼叫core)即遇者reject並停止重連, 其後遇之維持現行重連(不reject、不停止, 每約1秒通知reconn)
+        describe('下層回傳error物件或建構拋錯(替身下層): 首次建構reject, 重連時維持現行重連', function() {
+            let dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '_tmp', 'c3-later-error')
+            let Mirror = null
+
+            before(async function() {
+
+                //使用端副本(受測原始碼, 只把下層之匯入來源換為同夾之替身下層; 其餘相依向上解析至本庫之node_modules)與替身下層
+                fs.rmSync(dir, { recursive: true, force: true })
+                fs.mkdirSync(dir, { recursive: true })
+                let imp = `from 'w-websocket-client/src/WWebsocketClient.mjs'`
+                let code = fs.readFileSync(srcFile('client'), 'utf8')
+                assert.strictEqual(code.split(imp).length, 2, 'the import of the downstream appears exactly once in the tested source')
+                fs.writeFileSync(path.join(dir, 'WComorWebsocketClient.mjs'), code.replace(imp, `from './comorWsStubWsc.mjs'`))
+                fs.copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'tools', 'comorWsStubWsc.mjs'), path.join(dir, 'comorWsStubWsc.mjs'))
+                Mirror = (await import(pathToFileURL(path.join(dir, 'WComorWebsocketClient.mjs')).href)).default
+            })
+
+            after(function() {
+                delete globalThis.__cwStubPlan
+                fs.rmSync(dir, { recursive: true, force: true })
+                try {
+                    fs.rmdirSync(path.dirname(dir)) //test/_tmp 已空才移除
+                }
+                catch (err) {
+                    //非空(他測試使用中)或已不存在
+                }
+            })
+
+            //首次建構之下層建構拋錯(真正之下層只對無效token拋錯而已被拒收, 公開API無法觸發, 故以替身): 同樣reject固定訊息(不回顯拋出之訊息、無code)並停止, 不起計時器、不通知任何回呼
+            it('首次建構時下層建構拋錯: 建構所回傳之Promise以固定訊息reject(不回顯拋出之訊息), 不起重連計時器, 不呼叫任何回呼', async function() {
+                globalThis.__cwStubPlan = { calls: 0, kinds: ['throw'] }
+                let rec = { open: 0, close: 0, error: 0, reconn: 0 }
+                let pm = new Mirror({
+                    url: 'ws://127.0.0.1:1',
+                    open: function() {
+                        rec.open++
+                    },
+                    close: function() {
+                        rec.close++
+                    },
+                    error: function() {
+                        rec.error++
+                    },
+                    reconn: function() {
+                        rec.reconn++
+                    },
+                })
+                assert.ok(pm instanceof Promise, 'a Promise is returned, not thrown')
+                assert.strictEqual(globalThis.__cwStubPlan.calls, 1)
+                assert.strictEqual(guard.pending(), 0, 'no reconnect timer at construction')
+                let st = await settle(pm, 2000)
+                assert.strictEqual(st.state, 'rejected')
+                assert.strictEqual(st.error.message, 'invalid opt.url: can not create a connection')
+                assert.strictEqual(st.error.code, undefined, 'no code is added')
+                assert.strictEqual(st.error.message.includes('SECRET-THROWN-3392'), false, 'the thrown message is not echoed')
+                await wait(150)
+                assert.strictEqual(guard.pending(), 0)
+                assert.strictEqual(globalThis.__cwStubPlan.calls, 1, 'no retry')
+                assert.deepStrictEqual(rec, { open: 0, close: 0, error: 0, reconn: 0 })
+            })
+
+            let cases = [
+                ['已連線過之後之重連', 'error物件', ['connect', 'error'], 'resolved'],
+                ['首次嘗試連線失敗(未曾open)之後之重連', 'error物件', ['refuse', 'error'], 'pending'],
+                ['已連線過之後之重連', '下層建構拋錯', ['connect', 'throw'], 'resolved'],
+            ]
+            cases.forEach(function([name, what, kinds, mainState]) {
+                it(`${name}遇${what}: 不reject亦不停止, 每約1秒通知reconn並再試`, async function() {
+                    globalThis.__cwStubPlan = { calls: 0, kinds }
+                    let rec = { reconn: [] }
+                    let pm = new Mirror({
+                        url: 'ws://127.0.0.1:1',
+                        reconn: function() {
+                            rec.reconn.push(Date.now())
+                        },
+                    })
+                    assert.strictEqual(globalThis.__cwStubPlan.calls, 1, 'the first construction got a connection object')
+                    await waitUntil(function() {
+                        return rec.reconn.length >= 2
+                    }, 'two reconnect attempts', 10000)
+                    assert.ok(globalThis.__cwStubPlan.calls >= 3, `each reconnect builds again, the second one after an error object too (calls ${globalThis.__cwStubPlan.calls})`)
+                    assert.ok(rec.reconn[1] - rec.reconn[0] >= 900, `retry interval about 1s (got ${rec.reconn[1] - rec.reconn[0]}ms)`)
+                    if (mainState === 'resolved') {
+                        let st = await settle(pm, 1000)
+                        assert.strictEqual(st.state, 'resolved')
+
+                        //重連遇error物件或建構拋錯後, 連線物件已歸零: 其間之呼叫立即以尚未連線拒絕(不把error物件誤當連線而走到送出)
+                        let r = await settle(st.value.f(null), 1000)
+                        assert.strictEqual(r.state, 'rejected')
+                        assert.strictEqual(r.error.code, 'W_COMOR_DISCONNECTED')
+                        assert.strictEqual(r.error.message, 'client is disconnected, can not call: f')
+                    }
+                    else {
+                        assert.strictEqual(await stillPending(pm, 100), true, 'never connected, the main Promise is not rejected')
+                    }
+                })
+            })
+        })
+
+        //重連只重組一次網址: 特殊字元token與含路徑、既有查詢之url, 重連後握手網址與首次逐位相同(只編碼一次、既有token仍被取代), 其後之訊息帶原值
+        it('重連後握手網址與訊息之token不變: 特殊字元token與含路徑及既有查詢之url, 重連後握手網址同首次, 每則訊息帶原值', async function() {
+            let tk = 'a b+中%41&x=1'
+            let f = await serve({
+                echo: function(wsc, msg) {
+                    reply(wsc, msg, { output: msg.token })
+                },
+            })
+            let { wo, rec } = await connect(`${f.url}/api?x=1&token=old`, { token: tk })
+            let expected = `/api?x=1&token=${encodeURIComponent(tk)}`
+            assert.strictEqual(await wo.echo(null), tk)
+            f.terminateAll()
+            await waitUntil(function() {
+                return rec.open.length >= 2
+            }, 'open again', 8000)
+            await waitUntil(function() {
+                return f.callsOf('getFuncs').length >= 2
+            }, 'getFuncs again', 8000)
+            assert.deepStrictEqual(f.requests, [expected, expected])
+            assert.strictEqual(await wo.echo(null), tk)
+            assert.ok(f.msgs.length >= 4)
+            for (let m of f.msgs) {
+                assert.strictEqual(m.token, tk, 'every message, before and after the reconnect, carries the raw token')
+            }
         })
     })
 
@@ -1154,6 +1582,34 @@ describe('api-client', function() {
                 let auths = srv.events.filter(function(e) {
                     return e.ev === 'auth'
                 })
+                for (let a of auths) {
+                    assert.strictEqual(a.token, t)
+                }
+            })
+        })
+
+        //url含路徑與既有查詢(含舊token參數): 伺服器以getTokenFromUrl取得之token(經authenticate觀察)於握手與每則訊息皆為原值, 與url不含路徑者相同
+        let tokensPath = ['a b', 'a+b', 'a&b', '#', '%', '=', '/', '?', '中文', '😀', 'a=b&c%20+d 中', '日本語=&%+ 😀', '100%', '%41', 'x=1&token=2', ' lead', 'trail ']
+        let suffixes = ['', '/api', '/api?x=1', '/api?x=1&token=old&y=2', '?token=old']
+        tokensPath.forEach(function(t) {
+            it(`token "${t}": url含路徑與既有查詢(${suffixes.map((s) => s === '' ? '無' : s).join(' ')}), 伺服器於握手與每則訊息之authenticate皆收到同一原值`, async function() {
+                let srv = await boot()
+                for (let suffix of suffixes) {
+                    let n0 = srv.count(function(e) {
+                        return e.ev === 'auth'
+                    })
+                    let { wo } = await connect(`ws://127.0.0.1:${srv.port}${suffix}`, { token: t })
+                    assert.strictEqual(await wo.grp.add({ a: 1, b: 1 }), 2)
+                    await waitUntil(function() {
+                        return srv.count(function(e) {
+                            return e.ev === 'auth'
+                        }) >= n0 + 3
+                    }, `handshake, getFuncs and call each authenticated (${suffix})`)
+                }
+                let auths = srv.events.filter(function(e) {
+                    return e.ev === 'auth'
+                })
+                assert.ok(auths.length >= 3 * suffixes.length)
                 for (let a of auths) {
                     assert.strictEqual(a.token, t)
                 }
