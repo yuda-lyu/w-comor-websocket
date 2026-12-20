@@ -17,7 +17,7 @@ A websocket communicator in nodejs and browser. Mapping functions from nodejs to
 - 適用:伺服端之埠會被不可信之使用端連到時,遠端傳來之任何訊息或不合規之框,皆不會使伺服端行程結束,僅該連線被關閉或該則訊息被忽略
 - 不適用:需要TLS(wss)或連線速率限制:伺服端不提供,須置於提供這些功能之前置代理之後
 - 不適用:使用端要主動關閉連線:使用端沒有`close()`,連線中斷後固定每1秒自動重連
-- 不適用:使用端要接收伺服端廣播,請用`w-converws`
+- 不適用:使用端要接收伺服端廣播,請用`w-conver-ws`
 
 ## API 一覽
 <!-- wpt:api:start -->
