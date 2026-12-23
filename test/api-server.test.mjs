@@ -178,7 +178,8 @@ describe('api-server', function() {
             })
         })
 
-        //_id為極深之巢狀陣列: JSON.parse可解析(解析不遞迴), JSON.stringify卻拋RangeError, 備援回覆再序列化同一_id亦拋錯; 訊息僅約200KB, 遠低於接收上限
+        //_id含極深之巢狀陣列: JSON.parse可解析(解析不遞迴), JSON.stringify卻拋RangeError, 備援回覆再序列化同一_id亦拋錯; 訊息僅約200KB, 遠低於接收上限
+        //V8 14(Node 26)起純巢狀陣列之序列化不再因深度拋錯, 故_id另帶一個非函數之toJSON鍵, 使其走遞迴序列化路徑(任一版本皆拋RangeError); 前提於案內斷言
         let deepIds = [
             ['一般函數', 'pub', 'u'],
             ['失敗之函數', 'boom', 'u'],
@@ -187,11 +188,13 @@ describe('api-server', function() {
             ['驗證失敗之token', 'pub', 'bad'],
         ]
         deepIds.forEach(function([name, func, token]) {
-            it(`_id為極深之巢狀陣列(${name}): 不使行程結束, 其後合法呼叫可得回覆`, async function() {
+            it(`_id含極深之巢狀陣列(${name}): 不使行程結束, 其後合法呼叫可得回覆`, async function() {
                 await single({}, async function(srv) {
                     let depth = 100000
                     let c = await openWs(srv.port, 'u')
-                    c.send(`{"token":"${token}","func":"${func}","_id":${'['.repeat(depth)}${']'.repeat(depth)}}`)
+                    let idText = `{"toJSON":0,"d":${'['.repeat(depth)}${']'.repeat(depth)}}`
+                    assert.throws(() => JSON.stringify(JSON.parse(idText)), RangeError, '前提: 本引擎無法再序列化此_id')
+                    c.send(`{"token":"${token}","func":"${func}","_id":${idText}}`)
                     let r = await c.rpc('pub', null, 'u')
                     assert.strictEqual(r.output, 'pub')
                     assert.ok(srv.alive(), 'server process must still be running')
@@ -571,6 +574,120 @@ describe('api-server', function() {
                 }, 'send output error line')
                 assert.ok(e.line.length > 'Server: send output error: '.length, '紀錄含錯誤原因')
                 c.close()
+            })
+        })
+
+    })
+
+
+    //assertClean, 該回覆在連線上實際送出之原始文字不含函數原始碼、Symbol描述、憑證原文與stack
+    function assertClean(c, r) {
+        let raw = c.raws[c.msgs.indexOf(r)]
+        assert.ok(typeof raw === 'string' && raw.includes(r._id), 'raw reply text')
+        for (let bad of ['SECRET', 'Sup3rSecret', 'hunter2xx', 'return ', '=>', 'function', 'stack', 'comorWsChild', '\\n    at ']) {
+            assert.strictEqual(raw.includes(bad), false, `wire text must not contain ${JSON.stringify(bad)}`)
+        }
+    }
+
+
+    describe('〈W2〉函數丟出或拒絕之值經cvErr轉換', function() {
+        let srv = null
+        let c = null
+
+        before(async function() {
+            srv = await boot({ extra: 'conv' })
+            c = await openWs(srv.port, 'u')
+        })
+
+        after(async function() {
+            c.close()
+            await healthy(srv)
+            await finish(srv)
+        })
+
+        let rows = [
+            ['boomFn', { err: '[Function]' }],
+            ['boomArrow', { err: '[Function]' }],
+            ['boomClass', { err: '[Function]' }],
+            ['boomMsgFn', { err: '[Function]' }],
+            ['boomCred', { err: 'connect mongodb://***@db.local/x', name: 'Error' }],
+            ['boomCredJson', { err: '{"url":"mongodb://***@db.local/x"}' }],
+            ['boomObjMsg', { err: 'm' }],
+            ['boomCodeEmpty', { err: 'coded', name: 'Error' }],
+            ['boomCodeNaN', { err: 'coded', name: 'Error' }],
+            ['boomCodeInf', { err: 'coded', name: 'Error' }],
+            ['boomCodeNegInf', { err: 'coded', name: 'Error' }],
+            ['boomCodeZero', { err: 'coded', name: 'Error', code: 0 }],
+            ['boomVm', { err: 'vm realm failure', name: 'RangeError' }],
+            ['boomBool', { err: 'true' }],
+            ['boomArr', { err: '[1,2]' }],
+            ['boomEmptyStr', { err: 'unknown error' }],
+            ['boomNaN', { err: 'NaN' }],
+            ['boomCircThrow', { err: '{"a":1,"self":"[Circular]"}' }],
+        ]
+        rows.forEach(function([f, expected]) {
+            it(`${f}: output恰為${JSON.stringify(expected)}, reject為true, 原始文字不含原始碼、憑證與stack`, async function() {
+                let r = await c.rpc(f, null, 'u')
+                assert.deepStrictEqual(r.output, expected)
+                assert.strictEqual(r.reject, true)
+                assert.deepStrictEqual(Object.keys(r).sort(), ['_id', 'func', 'output', 'reject', 'token'])
+                assertClean(c, r)
+            })
+        })
+
+    })
+
+
+    describe('〈W2〉回傳值無法傳輸者回可辨識之拒絕, 其餘原樣', function() {
+        let srv = null
+        let c = null
+
+        before(async function() {
+            srv = await boot({ extra: 'conv' })
+            c = await openWs(srv.port, 'u')
+        })
+
+        after(async function() {
+            c.close()
+            await healthy(srv)
+            await finish(srv)
+        })
+
+        //回傳值經JSON序列化後會被省略者: 回覆照常帶token、_id、func
+        ;['fnOut', 'classOut', 'symOut', 'toJsonUndefOut', 'toJsonFnOut'].forEach(function(f) {
+            it(`${f}: 回覆output為{ err: 'can not serialize output' }且reject為true, 不含原始碼與stack`, async function() {
+                let r = await c.rpc(f, null, 'u')
+                assert.deepStrictEqual(r.output, { err: 'can not serialize output' })
+                assert.strictEqual(r.reject, true)
+                assert.deepStrictEqual(Object.keys(r).sort(), ['_id', 'func', 'output', 'reject', 'token'])
+                assertClean(c, r)
+            })
+        })
+
+        //序列化拋錯者: 同一固定錯誤(回覆只帶_id、output、reject)
+        ;['bigNestedOut', 'toJsonGetterThrowOut'].forEach(function(f) {
+            it(`${f}: 回覆output為{ err: 'can not serialize output' }且reject為true`, async function() {
+                let r = await c.rpc(f, null, 'u')
+                assert.deepStrictEqual(r.output, { err: 'can not serialize output' })
+                assert.strictEqual(r.reject, true)
+                assert.deepStrictEqual(Object.keys(r).sort(), ['_id', 'output', 'reject'])
+                assertClean(c, r)
+            })
+        })
+
+        let kept = [
+            ['dateOut', '1970-01-01T00:00:00.000Z'],
+            ['toJsonValOut', { k: 1 }],
+            ['toJsonNullOut', null],
+            ['fnMemberOut', { b: 1 }],
+            ['getterCountOut', { n: 1 }], //一般物件(無toJSON)只序列化一次, 存取器只被讀一次
+        ]
+        kept.forEach(function([f, expected]) {
+            it(`${f}: output為${JSON.stringify(expected)}原樣回覆, 不帶reject`, async function() {
+                let r = await c.rpc(f, null, 'u')
+                assert.deepStrictEqual(r.output, expected)
+                assert.strictEqual(r.reject, undefined)
+                assertClean(c, r)
             })
         })
 
@@ -1024,7 +1141,33 @@ describe('api-server', function() {
 
     describe('〈W8〉opt之讀取', function() {
 
-        let bad = [['undefined', { $ref: 'undefined' }], ['null', null], ['數字', 5], ['字串', 'abc'], ['陣列', []], ['函數', { $ref: 'fn' }], ['true', true]]
+        //undefined與null視為未給而取各鍵預設(不建立於此清單)
+        ;[['undefined', { $ref: 'undefined' }], ['null', null]].forEach(function([name, v]) {
+            it(`opt為${name}: 視為未給, 以各鍵預設建立伺服器(埠8080、不驗證、無函數、接收上限104857600、不警告)`, async function() {
+                let s = await boot({ rawOpt: v })
+                let e = s.events.find(function(x) {
+                    return x.ev === 'ctor'
+                })
+                assert.strictEqual(e.ok, true)
+                assert.strictEqual(s.events.find(function(x) {
+                    return x.ev === 'listen'
+                }).port, 8080)
+                let c = await openWs(s.port, 'anything')
+                let r = await c.rpc('getFuncs', null, 'anything')
+                assert.deepStrictEqual(r.output, { sys: 'sys', funcs: [] })
+                let u = await s.waitEvent(function(x) {
+                    return x.ev === 'upgrade'
+                }, 'upgrade')
+                assert.strictEqual(u.maxPayload, 104857600)
+                assert.strictEqual(s.count(function(x) {
+                    return x.ev === 'funLog'
+                }), 0)
+                c.close()
+                await finish(s)
+            })
+        })
+
+        let bad = [['數字', 5], ['字串', 'abc'], ['陣列', []], ['函數', { $ref: 'fn' }], ['true', true], ['類別實例', { $ref: 'instance' }], ['已撤銷之Proxy', { $ref: 'revoked' }]]
         bad.forEach(function([name, v]) {
             it(`opt為${name}: 建構時拋固定訊息, 不建立伺服器`, async function() {
                 let s = await startChild({ rawOpt: v })

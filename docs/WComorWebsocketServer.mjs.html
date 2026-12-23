@@ -50,7 +50,7 @@ import keys from 'lodash-es/keys.js'
 import get from 'lodash-es/get.js'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import getDiagBriefErr from 'wsemi/src/getDiagBriefErr.mjs'
-import maskDiagErr from 'wsemi/src/maskDiagErr.mjs'
+import cvErr from 'wsemi/src/cvErr.mjs'
 import j2o from 'wsemi/src/j2o.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
@@ -62,17 +62,17 @@ import ispm from 'wsemi/src/ispm.mjs'
 /**
  * 建立WebSocket伺服器
  *
- * 給定opt於建立時讀取一次(非一般物件拋錯)且不寫回，各鍵之處置: port、authenticate、filterFuncs給了而無效者拋錯(不取預設，避免靜默放行或改綁他埠)，其餘各鍵無效者取預設
+ * 給定opt於建立時讀取一次且不寫回；未給(undefined與null)取各鍵預設，給了而非一般物件者拋錯。各鍵之處置: port、authenticate、filterFuncs給了而無效者拋錯(不取預設，避免靜默放行或改綁他埠)，其餘各鍵無效者取預設
  *
- * 使用者端傳來之訊息須為JSON物件，非物件者(如null、數字、字串、陣列)與無法解析者不處理；不合規之框、超過接收上限之訊息，僅該連線被關閉，伺服器與其他連線不受影響。函數名稱須為字串且同時為opt.funcs自有之函數與該token可用者；函數reject或拋錯時，以{ err }(Error者另含name與code)與reject旗標回覆，使用者端之該次呼叫以該錯誤reject，被拒絕之值無法轉為訊息時err為'unknown error'；回覆之reject旗標只由本服務設定，不沿用請求所帶者；回覆內容無法序列化(如BigInt、循環參照)時改以{ err }與reject旗標回覆
+ * 使用者端傳來之訊息須為JSON物件，非物件者(如null、數字、字串、陣列)與無法解析者不處理；不合規之框、超過接收上限之訊息，僅該連線被關閉，伺服器與其他連線不受影響。函數名稱須為字串且同時為opt.funcs自有之函數與該token可用者；函數reject或拋錯時，以wsemi cvErr之結果{ err, name?, code? }與reject旗標回覆，使用者端之該次呼叫以該錯誤reject：err恆為非空字串(取不到訊息者為'unknown error'，函數值為'[Function]'而不輸出原始碼)，name與code只在被拒絕之值為錯誤(含他realm者)且有效時才有。函數回傳值無法傳輸(BigInt、循環參照、toJSON拋錯、函數、Symbol、toJSON回傳undefined者)時以{ err: 'can not serialize output' }與reject旗標回覆；回傳undefined者回覆不含output，使用者端以undefined落定。回覆之reject旗標只由本服務設定，不沿用請求所帶者
  *
- * 函數拒絕之錯誤經wsemi maskDiagErr遮蔽憑證(如網址之帳密、password=與token=後之值)後才回覆，其餘訊息原樣轉出，函數自身之訊息由函數作者負責
+ * 函數拒絕之值經cvErr遮蔽憑證(如網址之帳密、password=與token=後之值)且不附stack後才回覆，其餘訊息原樣轉出，函數自身之訊息由函數作者負責
  *
  * 伺服器端回覆之驗證失敗、找不到函數與輸出無法序列化之錯誤訊息為固定詞彙('can not authenticate token'、'can not find function'、'can not serialize output')，不含使用者端傳入之token與函數名稱，亦不含原生錯誤訊息
  *
  * 執行期失敗之回報：伺服器啟動失敗(埠被占用等)，以及opt.onClientChange拋錯或回傳之Promise被拒絕時，皆不拋出(不成為unhandled rejection、不使行程結束，亦不影響連線與請求)，改交opt.funLog(msg, { fn, reason })回報，未給函數則用console.warn；reason為'start'(啟動失敗)或'onClientChange'；msg為固定詞彙加錯誤之安全摘要，如'[w-comor-websocket WComorWebsocketServer] server start failed (Error EADDRINUSE)'，只含錯誤類別與代碼，不含錯誤訊息、stack與請求內容；啟動失敗後該伺服器不會服務，須由使用端依回報處理。建構時之同步錯誤(opt無效)仍以拋錯回應
  *
- * @param {Object} opt 輸入設定參數物件
+ * @param {Object} [opt={}] 輸入設定參數物件，未給(undefined與null)取各鍵預設，給了而非一般物件(陣列、函數、類別實例等)或無法讀取者於建構時拋錯invalid opt: must be a readable object
  * @param {Integer} [opt.port=8080] 輸入WebSocket伺服器所在port，須為1~65535之整數(字串型整數亦可)，未給取8080，給了而無效者(如0、70000、Infinity、'0x10'、1.5)拋錯而不取預設；不寫回opt
  * @param {Function} [opt.authenticate] 輸入使用者身份認證函數，供伺服器端驗證之用，函數會傳入使用者端連線之token參數(握手時為網址參數經decodeURIComponent解碼者，每則訊息為其帶之token)，回傳為Promise，resolve(true)為驗證通過，resolve(false)為驗證不通過；reject、拋錯與回傳非Promise者皆視為驗證不通過；未給(undefined與null)則不驗證(全部通過)，給了而非函數者於建構時拋錯invalid opt.authenticate: must be a function(訊息固定、不含傳入之值，不改為不驗證)
  * @param {Function} [opt.filterFuncs] 輸入依token過濾可用函數名稱之函數，傳入(token, funcs)，funcs為全部函數名稱之複本，回傳為Promise，resolve為該token可用之函數名稱陣列；每次呼叫皆依該呼叫之token計算，過濾結果只對該token有效，且呼叫函數時亦以該結果驗證；reject、拋錯或回傳非陣列時，該次呼叫以錯誤回覆；未給(undefined與null)則全部函數皆可用，給了而非函數者於建構時拋錯invalid opt.filterFuncs: must be a function(訊息固定、不含傳入之值，不改為全部可用)
@@ -160,9 +160,9 @@ function WComorWebsocketServer(opt) {
     let tag = 'w-comor-websocket WComorWebsocketServer'
 
 
-    //rd, opt於建立時讀取一次, 不寫回呼叫端之opt
+    //rd, opt於建立時讀取一次, 不寫回呼叫端之opt; 未給(undefined、null, rd.opt為'absent')取各鍵預設, 給了而非一般物件或無法讀取者拋錯
     let rd = getOptReader(tag, opt)
-    if (rd.opt !== 'object') {
+    if (rd.opt === 'invalid' || rd.opt === 'unreadable') {
         throw new Error('invalid opt: must be a readable object')
     }
 
@@ -213,35 +213,21 @@ function WComorWebsocketServer(opt) {
     }
 
 
-    //packErr, 把函數拒絕之錯誤轉為可傳輸之物件, 不含stack; 先經maskDiagErr遮蔽憑證(只遮憑證樣式, 不遮一般文字); 被拒絕之值可能無法讀取或轉字串(如toString拋錯、message存取器拋錯、已撤銷之Proxy), 此時回固定訊息, 不使回覆中斷而讓使用者端永懸
-    function packErr(err) {
+    //isOmitted, 回傳值經JSON序列化後會被省略(函數, Symbol, toJSON回傳undefined者): 回覆將缺output鍵, 使用者端以undefined落定而與函數回傳undefined分不出, 故改以序列化失敗回覆; 無法判定(序列化拋錯)者回false, 交send之序列化失敗處理
+    function isOmitted(v) {
         try {
-            err = maskDiagErr(err)
-            let r = {}
-            if (err instanceof Error) {
-                r.err = String(err.message) || String(err.name)
-                r.name = String(err.name)
-                if (typeof err.code === 'string' || typeof err.code === 'number') {
-                    r.code = err.code
-                }
+            let t = typeof v
+            if (t === 'function' || t === 'symbol') {
+                return true
             }
-            else if (typeof err === 'string') {
-                r.err = err
+            if (v !== null &amp;&amp; t === 'object' &amp;&amp; isfun(v.toJSON)) {
+                return JSON.stringify(v) === undefined
             }
-            else {
-                try {
-                    let s = JSON.stringify(err)
-                    r.err = (typeof s === 'string') ? s : String(err)
-                }
-                catch (e) {
-                    r.err = String(err)
-                }
-            }
-            return r
         }
-        catch (e) {
-            return { err: 'unknown error' }
+        catch (err) {
+            //交send處理
         }
+        return false
     }
 
 
@@ -401,7 +387,7 @@ function WComorWebsocketServer(opt) {
                 }
                 catch (e) {
 
-                    //請求之_id本身無法再序列化(如極深之巢狀陣列, JSON.parse可解析而JSON.stringify拋RangeError), 回覆不帶_id, 不使send拋錯而使行程結束
+                    //請求之_id本身無法再序列化(如極深之巢狀結構, JSON.parse可解析而JSON.stringify拋RangeError), 回覆不帶_id, 不使send拋錯而使行程結束
                     payload = JSON.stringify({
                         output: { err: 'can not serialize output' },
                         reject: true,
@@ -464,8 +450,17 @@ function WComorWebsocketServer(opt) {
                     //call, 須同時為opt.funcs自有之函數名稱且為該token可用者
                     else if (isestr(func) &amp;&amp; funcs.includes(func) &amp;&amp; allowed.includes(func) &amp;&amp; isfun(optFuncs[func])) {
 
-                        //call func in opt.funcs, 回傳undefined時回覆不含output(JSON會丟掉undefined), 使用者端以undefined落定
-                        data['output'] = await optFuncs[func](input)
+                        //call func in opt.funcs
+                        let output = await optFuncs[func](input)
+
+                        //add output, 回傳undefined時回覆不含output(JSON會丟掉undefined), 使用者端以undefined落定; 函數、Symbol等同樣會被省略, 改以序列化失敗回覆
+                        if (isOmitted(output)) {
+                            data['output'] = { err: 'can not serialize output' }
+                            data['reject'] = true
+                        }
+                        else {
+                            data['output'] = output
+                        }
 
                     }
                     else {
@@ -479,7 +474,7 @@ function WComorWebsocketServer(opt) {
                 catch (err) {
 
                     //add output
-                    data['output'] = packErr(err)
+                    data['output'] = cvErr(err)
                     data['reject'] = true
 
                 }
@@ -562,7 +557,7 @@ export default WComorWebsocketServer
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 20 2026 17:38:37 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 20:04:21 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

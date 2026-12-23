@@ -30,6 +30,16 @@
 * **測下層尚未發布之新版**:以`NODE_OPTIONS=--import=<掛鉤>`加`module.registerHooks`之`resolve`掛鉤,把`node_modules/w-websocket-client/src/WWebsocketClient.mjs`之解析導向下層工作樹之檔;掛鉤須記命中(附加寫入之紀錄檔,每行程結束印命中數;平行worker各自一個行程),並先以正例證明生效;`HOOK_SAME_WS=1`使下層新檔之`ws`改由本庫副本解析,讓測試對`ws`原型之替換作用於同一份.不帶掛鉤時(`node_modules`內為舊下層)之結果是另一組合,舊下層不編碼,特殊字元token之案預期紅,該組合不發布.
 * **`url`含片段(`#frag`;尾端空片段`#`可連)、相對網址、非ws協定時下層回傳`{ error }`**:此為設定錯誤(`url`於建構時讀一次,重試不會自癒);原為`core()`每秒重連而建構之Promise永不落定,現改為首次建構(首次呼叫`core()`,旗標`started`)即以固定訊息`invalid opt.url: can not create a connection`reject並停止(不起計時器、不通知`reconn`;見規則帳本C3).「首次」是首次呼叫`core()`,不是「曾經`open`過」:首次嘗試連線失敗而未曾`open`者,其後重連遇`{ error }`亦維持重連(替身下層案釘住該語意,改成「曾`open`」之變異被殺).連線被拒、DNS失敗、握手被拒等走`error`與`close`事件者不受影響.
 
+## 錯誤回覆改用`cvErr`、回傳值無法傳輸之拒絕、`opt`未給取預設(2026-12-22,cw1209)
+
+* **Node 26(V8 14.6)之`JSON.stringify`改為迭代式**:純巢狀陣列(如20萬層)已不拋`RangeError`,未改碼之HEAD即有5案`_id含極深之巢狀陣列`紅.改以`{"toJSON":0,"d":[[[…]]]}`(非函數之`toJSON`鍵使引擎走慢路徑仍遞迴),並於案內先以`assert.throws(() => JSON.stringify(JSON.parse(idText)), RangeError)`斷言前提成立;只改輸入、斷言不動.引擎一升級即可能使「靠引擎限制造成失敗」之案失去前提,故此類案一律附前提斷言.
+* **`JSON.stringify`對函數、Symbol、`toJSON`回傳`undefined`之物件是省略鍵而不是拋錯**:回覆缺`output`,使用端以`undefined`落定,與函數回傳`undefined`分不出.須在寫入回覆前以`isOmitted`判;拋錯類(BigInt、循環參照、`toJSON`拋錯)已由`send`之`catch`處理,`isOmitted`內對`toJSON`之試序列化拋錯時回`false`交給`send`.
+* **以wsemi共用函數取代自寫轉換函數前,先以敵意值清單對拍新舊輸出**:本輪95值中39值不同,任務書之差異表只列5類;其餘如`name`空字串或非字串改為不帶、`message`非字串改取`name`、`{ message: '' }`為`unknown error`、`{ a: 1, cause: new Error('c') }`回`c`、`Date`/`RegExp`/`Map`之文字不同、`toJSON`/`toString`產出之憑證改為遮蔽.README之行為變更表以對拍實測列,不以「其餘結果不變」帶過.
+* **函數函式庫之`jsdoc`預設不含`.mjs`**(回報`There are no input files to process`而非錯誤):以臨時設定之`includePattern: ".+\\.m?js$"`跑,輸出夾放`./tmp`.
+* **伺服端明確之`opt`檢查與`rd.strictInt`拋同一訊息**(`invalid`、`unreadable`時`getOptReader`之嚴格讀取即拋),故其變異(`||`→`&&`)為等價:以`--custom`兩項佐證——整段移除存活、連拒收一併移除(以空物件重建讀取器)被〈W8〉殺.保留明確檢查,不倚賴讀取次序.
+* **`isOmitted`之`&&`改`||`(一般物件多序列化一次)不靠行為差異看不出來**:有副作用之存取器才現形(回覆值變2);以`getterCountOut`案釘住「一般物件只序列化一次」.帶`toJSON`之物件本就序列化兩次(判省略一次、回覆一次),與同系列參考實作同形,`toJSON`回傳值不固定者回覆之值與只序列化一次不同.
+* **變異檢查之耗時**:全套約1分鐘之套件,序列跑(`--no-parallel`)且多套件同時占CPU時,38項用70分鐘;`--rerun`與`--custom`各5至10分鐘,排鎖另等.
+
 ## 測試
 
 * **會使行程結束之案一律於子行程跑,子行程不裝任何全域錯誤處理器**:以離開碼0與「其後另一條連線仍可呼叫」為證據;`test/tools/comorWsChild.mjs`以改寫`net.Server.prototype.listen`強制綁空閒埠(伺服器預設8080,測試不綁常用埠)並記錄伺服器要求之埠.

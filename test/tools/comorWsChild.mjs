@@ -1,6 +1,7 @@
 //測試用子行程: 起本套件伺服器(受測原始碼路徑與設定經環境變數CW_CFG傳入), 事件以單行JSON({"ev":...})輸出至stdout, stdin收到quit即以離開碼0結束
 //刻意不安裝unhandledRejection與uncaughtException處理器: 遠端輸入使行程結束時, 離開碼即為證據
 import net from 'net'
+import vm from 'vm'
 import { pathToFileURL } from 'url'
 import { WebSocketServer } from 'ws'
 
@@ -39,6 +40,11 @@ function decode(v) {
         }
         if (v.$ref === 'fn') {
             return function() {}
+        }
+        if (v.$ref === 'revoked') {
+            let p = Proxy.revocable({}, {})
+            p.revoke()
+            return p.proxy
         }
     }
     return v
@@ -252,6 +258,136 @@ else if (cfg.extra === 'drop') {
         },
     })
 
+}
+
+
+//conv, 錯誤值轉換與回傳值無法傳輸之各列(cfg.extra為'conv'時併入, 不改動預設之函數清單)
+//SECRET-SOURCE-MARK僅出現於函數原始碼內, SECRET-SYMBOL僅出現於Symbol之描述, Sup3rSecret僅出現於憑證: 回覆之原始文字出現任一即外洩
+/* eslint-disable no-throw-literal */ //夾具: 伺服器端函數可能拋出非Error之值
+function fnWithSource() {
+    return 'SECRET-SOURCE-MARK'
+}
+function errWith(props) {
+    return Object.assign(new Error('coded'), props)
+}
+let conv = {
+    //函數丟出或拒絕之值
+    'boomFn': async function() {
+        throw fnWithSource
+    },
+    'boomArrow': async function() {
+        throw () => 'SECRET-SOURCE-MARK'
+    },
+    'boomClass': async function() {
+        throw class SecretClass {
+            m() {
+                return 'SECRET-SOURCE-MARK'
+            }
+        }
+    },
+    'boomMsgFn': async function() {
+        throw { message: fnWithSource }
+    },
+    'boomCred': async function() {
+        throw new Error('connect mongodb://admin:Sup3rSecret@db.local/x')
+    },
+    'boomCredJson': async function() {
+        throw { toJSON: () => ({ url: 'mongodb://admin:Sup3rSecret@db.local/x' }) }
+    },
+    'boomObjMsg': async function() {
+        throw { message: 'm', code: 'E1' }
+    },
+    'boomCodeEmpty': async function() {
+        throw errWith({ code: '' })
+    },
+    'boomCodeNaN': async function() {
+        throw errWith({ code: NaN })
+    },
+    'boomCodeInf': async function() {
+        throw errWith({ code: Infinity })
+    },
+    'boomCodeNegInf': async function() {
+        throw errWith({ code: -Infinity })
+    },
+    'boomCodeZero': async function() {
+        throw errWith({ code: 0 })
+    },
+    'boomVm': async function() {
+        throw vm.runInNewContext('new RangeError("vm realm failure")')
+    },
+    'boomBool': async function() {
+        throw true
+    },
+    'boomArr': async function() {
+        throw [1, 2]
+    },
+    'boomEmptyStr': async function() {
+        throw ''
+    },
+    'boomNaN': async function() {
+        throw NaN
+    },
+    'boomCircThrow': async function() {
+        let a = { a: 1 }
+        a.self = a
+        throw a
+    },
+
+    //回傳值
+    'fnOut': async function() {
+        return fnWithSource
+    },
+    'classOut': async function() {
+        return class SecretClass {
+            m() {
+                return 'SECRET-SOURCE-MARK'
+            }
+        }
+    },
+    'symOut': async function() {
+        return Symbol('SECRET-SYMBOL')
+    },
+    'toJsonUndefOut': async function() {
+        return { toJSON: () => undefined }
+    },
+    'toJsonFnOut': async function() {
+        return { toJSON: () => fnWithSource }
+    },
+    'bigNestedOut': async function() {
+        return { a: [1, { b: 10n }] }
+    },
+    'toJsonGetterThrowOut': async function() {
+        return {
+            get toJSON() {
+                throw new Error('toJSON getter failed')
+            },
+        }
+    },
+    'dateOut': async function() {
+        return new Date(0)
+    },
+    'toJsonValOut': async function() {
+        return { toJSON: () => ({ k: 1 }) }
+    },
+    'toJsonNullOut': async function() {
+        return { toJSON: () => null }
+    },
+    'fnMemberOut': async function() {
+        return { a: fnWithSource, s: Symbol('SECRET-SYMBOL'), b: 1 }
+    },
+    'getterCountOut': async function() { //存取器每被讀一次加1: 回覆之值為1表示回傳值只序列化一次
+        let n = 0
+        return {
+            get n() {
+                n += 1
+                return n
+            },
+        }
+    },
+}
+/* eslint-enable no-throw-literal */
+if (cfg.extra === 'conv') {
+    funcs = Object.assign({}, funcs, conv)
 }
 
 

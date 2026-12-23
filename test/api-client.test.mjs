@@ -1553,6 +1553,71 @@ describe('api-client', function() {
             assert.strictEqual(await wo.pub(null), 'pub')
         })
 
+        it('函數丟出或拒絕之值經伺服器端cvErr轉換: 以REMOTE_ERROR拒絕, 訊息、remoteName與remoteCode同轉換結果', async function() {
+            let srv = await boot({ extra: 'conv' })
+            let { wo } = await connect(`ws://127.0.0.1:${srv.port}`, { token: 'usr' })
+            //[函數名稱, message, remoteName, remoteCode]; undefined為不帶該屬性
+            let rows = [
+                ['boomFn', '[Function]'],
+                ['boomArrow', '[Function]'],
+                ['boomClass', '[Function]'],
+                ['boomMsgFn', '[Function]'],
+                ['boomCred', 'connect mongodb://***@db.local/x', 'Error'],
+                ['boomCredJson', '{"url":"mongodb://***@db.local/x"}'],
+                ['boomObjMsg', 'm'],
+                ['boomCodeEmpty', 'coded', 'Error'],
+                ['boomCodeNaN', 'coded', 'Error'],
+                ['boomCodeInf', 'coded', 'Error'],
+                ['boomCodeNegInf', 'coded', 'Error'],
+                ['boomCodeZero', 'coded', 'Error', 0],
+                ['boomVm', 'vm realm failure', 'RangeError'],
+                ['boomBool', 'true'],
+                ['boomArr', '[1,2]'],
+                ['boomEmptyStr', 'unknown error'],
+                ['boomNaN', 'NaN'],
+                ['boomCircThrow', '{"a":1,"self":"[Circular]"}'],
+            ]
+            for (let [name, message, remoteName, remoteCode] of rows) {
+                let st = await settle(wo[name](null))
+                assert.strictEqual(st.state, 'rejected', name)
+                assert.strictEqual(st.error.code, 'W_COMOR_REMOTE_ERROR', name)
+                assert.strictEqual(st.error.message, message, name)
+                assert.strictEqual(st.error.remoteName, remoteName, name)
+                assert.strictEqual('remoteName' in st.error, remoteName !== undefined, name)
+                assert.strictEqual(st.error.remoteCode, remoteCode, name)
+                assert.strictEqual('remoteCode' in st.error, remoteCode !== undefined, name)
+            }
+        })
+
+        it('伺服器端回傳值無法傳輸(函數、Symbol、toJSON回undefined、含BigInt、toJSON拋錯): 以固定訊息拒絕, 不懸置, 其後呼叫照常', async function() {
+            let srv = await boot({ extra: 'conv' })
+            let { wo } = await connect(`ws://127.0.0.1:${srv.port}`, { token: 'usr' })
+            for (let name of ['fnOut', 'classOut', 'symOut', 'toJsonUndefOut', 'toJsonFnOut', 'bigNestedOut', 'toJsonGetterThrowOut']) {
+                let st = await settle(wo[name](null))
+                assert.strictEqual(st.state, 'rejected', name)
+                assert.strictEqual(st.error.code, 'W_COMOR_REMOTE_ERROR', name)
+                assert.strictEqual(st.error.message, 'can not serialize output', name)
+            }
+            assert.strictEqual(await wo.pub(null), 'pub')
+        })
+
+        it('伺服器端回傳值之其餘(Date、toJSON有值或為null、巢狀函數成員): 原樣resolve', async function() {
+            let srv = await boot({ extra: 'conv' })
+            let { wo } = await connect(`ws://127.0.0.1:${srv.port}`, { token: 'usr' })
+            assert.strictEqual(await wo.dateOut(null), '1970-01-01T00:00:00.000Z')
+            assert.deepStrictEqual(await wo.toJsonValOut(null), { k: 1 })
+            assert.strictEqual(await wo.toJsonNullOut(null), null)
+            assert.deepStrictEqual(await wo.fnMemberOut(null), { b: 1 })
+        })
+
+        ;[['undefined', { $ref: 'undefined' }], ['null', null]].forEach(function([name, v]) {
+            it(`伺服器端opt為${name}: 使用者端可連線並取得空函數清單`, async function() {
+                let srv = await boot({ rawOpt: v })
+                let { wo } = await connect(`ws://127.0.0.1:${srv.port}`, { token: 'usr' })
+                assert.deepStrictEqual(wo, {})
+            })
+        })
+
         it('並行多筆呼叫(回覆亂序): 各自得到自己之結果', async function() {
             let srv = await boot()
             let { wo } = await connect(`ws://127.0.0.1:${srv.port}`, { token: 'usr' })
