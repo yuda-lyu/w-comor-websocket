@@ -8,22 +8,17 @@ function random(min, max) {
 function getOpt(port) {
     return {
         port,
-        authenticate: function(token) {
-            //使用token驗證使用者身份
-            return new Promise(function(resolve, reject) {
-                setTimeout(function() {
-                    resolve(true)
-                }, 1000)
-            })
+        authenticate: async (token) => {
+            //恰為true才通過, 其餘一律拒絕
+            return ['token-of-user', 'token-of-admin'].includes(token)
         },
-        filterFuncs: function(token, funcs) {
-            //使用token驗證使用者身份與過濾可用funcs
-            return new Promise(function(resolve, reject) {
-                funcs = funcs.filter(function(v) {
-                    return v.indexOf('Hide') < 0
-                })
-                resolve(funcs)
-            })
+        filterFuncs: async (token, funcs) => {
+            //逐一列出各使用者可呼叫之函數, 未列者(含日後新增之函數)不開放
+            let allow = ['group.plus', 'group.div', 'add', 'minu']
+            if (token === 'token-of-admin') {
+                allow = [...allow, 'reset']
+            }
+            return funcs.filter((v) => allow.includes(v))
         },
         onClientChange: function(clients, opt) {
             console.log(`Server[port:${opt.port}] now clients: ${clients.length}`)
@@ -50,7 +45,7 @@ function getOpt(port) {
                     }, random(100, 3000))
                 })
             },
-            'addHide': function({ p1, p2 }) {
+            'reset': function({ p1, p2 }) {
                 return new Promise(function(resolve, reject) {
                     setTimeout(function() {
                         resolve(p1 + p2)
@@ -68,10 +63,19 @@ function getOpt(port) {
     }
 }
 
-let opt = getOpt(8080)
-new WComorWebsocketServer(opt)
+function start(port) {
+    new WComorWebsocketServer(getOpt(port))
+        .then(function(srv) {
+            console.log(`Server[port:${srv.port}] started`)
+            //srv.close()可關閉伺服器
+        })
+        .catch(function(err) {
+            //opt無效或啟動失敗(如埠被占用)
+            console.log(`Server[port:${port}] can not start:`, err)
+        })
+}
 
-let opt2 = getOpt(8081)
-new WComorWebsocketServer(opt2)
+start(8080)
+start(8081)
 
 //node srv.mjs

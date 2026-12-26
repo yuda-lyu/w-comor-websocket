@@ -4,6 +4,10 @@
 //  'refuse': 下一輪事件迴圈未open即close(連線失敗)
 //  'error': 同步回傳error物件(同下層無法建立連線時之回傳)
 //  'throw': 建構時同步拋錯(拋出之訊息含SECRET-THROWN-3392, 供斷言不被回顯; 真正之下層只對無效token拋錯, 而本套件已於讀取時拒收, 公開API無法觸發)
+//  'manual': 由測試自行驅動, 不自動open與close: 連線物件與下層收到之opt置於__cwStubPlan.last({ ws, opt }), 呼叫之方法依序記於ws.log
+//  'browser': 同manual, 惟連線物件無terminate函數(瀏覽器之WebSocket)
+//  'names': 下一輪事件迴圈open, getFuncs之回覆名單取自__cwStubPlan.funcs, 其餘函數記入__cwStubPlan.called並回覆所收到之函數名稱, 直到close()才關閉
+//__cwStubPlan.sendErr為true時, manual之send於下一輪事件迴圈以錯誤呼叫其回呼
 //本檔由測試複製到test/_tmp/之使用端副本旁(副本把下層之匯入來源換為本檔, 以此替代真正之下層), 不被其他測試載入
 export default function StubWsc(opt) {
     let plan = globalThis.__cwStubPlan
@@ -16,8 +20,65 @@ export default function StubWsc(opt) {
     if (kind === 'error') {
         return { error: 'can not new MixWS' }
     }
+    if (kind === 'manual' || kind === 'browser') {
+        let ws = {
+            OPEN: 1,
+            CLOSED: 3,
+            readyState: 0,
+            log: [],
+            sent: [],
+            send: function(payload, cb) {
+                ws.sent.push(JSON.parse(payload))
+                if (plan.sendErr) {
+                    setImmediate(function() {
+                        cb(new Error('write failed'))
+                    })
+                }
+            },
+            close: function() {
+                ws.log.push('close')
+            },
+        }
+        if (kind === 'manual') {
+            ws.terminate = function() {
+                ws.log.push('terminate')
+            }
+        }
+        plan.last = { ws, opt }
+        return ws
+    }
+    if (kind === 'names') {
+        let ws = {
+            OPEN: 1,
+            CLOSED: 3,
+            readyState: 0,
+            send: function(payload) {
+                let msg = JSON.parse(payload)
+                let output = { sys: 'sys', funcs: plan.funcs }
+                if (msg.func !== 'getFuncs') {
+                    plan.called.push(msg.func)
+                    output = msg.func
+                }
+                setImmediate(function() {
+                    opt.message(JSON.stringify({ token: msg.token, _id: msg._id, func: msg.func, output }))
+                })
+            },
+            close: function() {
+                ws.readyState = 3
+                setImmediate(function() {
+                    opt.close(1000, '')
+                })
+            },
+        }
+        setImmediate(function() {
+            ws.readyState = 1
+            opt.open()
+        })
+        return ws
+    }
     let ws = {
         OPEN: 1,
+        CLOSED: 3,
         readyState: 0,
         send: function(payload) {
             let msg = JSON.parse(payload)

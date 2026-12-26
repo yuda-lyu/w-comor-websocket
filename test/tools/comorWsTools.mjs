@@ -1,8 +1,9 @@
-//測試輔助: 載入受測原始碼(可由環境變數指到他版本之src, 供修前紅與新舊互通)、子行程伺服器(隱藏視窗, 只連127.0.0.1)、原生ws與net使用者端(送出任意框)、夾具伺服器、未處理rejection收集器、事件監聽器之攔截器
+//測試輔助: 載入受測原始碼(可由環境變數指到他版本之src, 供修前紅與新舊互通)、子行程伺服器(隱藏視窗, 只連127.0.0.1)、原生ws與net使用者端(送出任意框)、夾具伺服器、未處理rejection收集器、事件監聽器之攔截器、使用者端副本(下層換為替身)
+import fs from 'fs'
 import net from 'net'
 import http from 'http'
 import path from 'path'
-import { spawn } from 'child_process'
+import { spawn, fork } from 'child_process'
 import { fileURLToPath, pathToFileURL } from 'url'
 import WebSocket, { WebSocketServer } from 'ws'
 import crypto from 'crypto'
@@ -105,6 +106,10 @@ export async function occupy() {
 }
 
 
+//PROC_MS, 等子行程啟動完成或結束之上限(毫秒): 主機滿載時起一個node行程可逾8秒, 此非受測之時間, 故與訊息往返之等待(waitUntil與waitEvent之預設)分開, 並小於各檔單案之時限(30秒)
+let PROC_MS = 25000
+
+
 //children, 本測試檔啟動之全部子行程(測試結束時一律收掉)
 let children = new Set()
 
@@ -113,28 +118,56 @@ let children = new Set()
 export async function killAll() {
     let list = Array.from(children)
     for (let c of list) {
-        if (c.child.exitCode === null && c.child.signalCode === null) {
+        if (c.alive()) {
             c.child.kill()
         }
     }
     for (let c of list) {
         await c.exited
+        children.delete(c)
     }
 }
 
 
-//startChild, 於子行程起本套件伺服器(腳本為comorWsChild.mjs, 設定經環境變數CW_CFG傳入)
-//cfg: { opt: 覆寫opt之JSON值(`{ $ref: 'undefined'|'NaN'|'Infinity'|'instance' }`表特殊值), onClientChange: 'ok'|'throw'|'reject'|'none', auth: 是否給authenticate(預設是), filter: 是否給filterFuncs(預設是), funLog: 是否給funLog(預設是), proto: funcs是否另帶繼承之函數 }
-//回傳 { child, pid, port, events, err, exited, waitEvent, count, quit, ready }
-export async function startChild(cfg = {}, ovr = {}) {
-    let port = ovr.port !== undefined ? ovr.port : await freePort()
-    let full = Object.assign({}, cfg, { src: srcFile('server'), forcePort: port })
+//viewOf, 對一組事件之查詢: 等候、計數與逐筆取用
+function viewOf(events, base) {
+    return {
+        events,
+        //waitEvent, 等符合條件之事件
+        waitEvent: async function(pred, msg, ms = 8000) {
+            let hit
+            await waitUntil(function() {
+                hit = events.find(pred)
+                return hit !== undefined || !base.alive()
+            }, msg || 'child event', ms)
+            if (hit === undefined) {
+                throw new Error(`child exited before event: ${msg || ''} stderr=${base.err.slice(0, 300)}`)
+            }
+            return hit
+        },
+        //count, 符合條件之事件數
+        count: function(pred) {
+            return events.filter(pred).length
+        },
+        //of, 某種事件之全部
+        of: function(ev) {
+            return events.filter(function(e) {
+                return e.ev === ev
+            })
+        },
+    }
+}
+
+
+//spawnChild, 起子行程(腳本為comorWsChild.mjs, 設定經環境變數CW_CFG傳入), 其事件帶id者另分送至subs
+function spawnChild(cfg) {
     let child = spawn(process.execPath, [CHILD], {
-        env: Object.assign({}, process.env, { CW_CFG: JSON.stringify(full) }),
+        env: Object.assign({}, process.env, { CW_CFG: JSON.stringify(cfg) }),
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
     })
     let events = []
+    let subs = new Map()
     let err = ''
     let buf = ''
     child.stdout.on('data', function(d) {
@@ -151,6 +184,9 @@ export async function startChild(cfg = {}, ovr = {}) {
             }
             if (o !== null && typeof o === 'object' && typeof o.ev === 'string') {
                 events.push(o)
+                if (subs.has(o.id)) {
+                    subs.get(o.id).push(o)
+                }
             }
             else {
                 events.push({ ev: 'out', line })
@@ -163,41 +199,28 @@ export async function startChild(cfg = {}, ovr = {}) {
     child.stdin.on('error', function() {})
     let exited = new Promise(function(resolve) {
         child.on('exit', function(code, signal) {
-            resolve({ code, signal })
+            resolve({ code, signal, at: Date.now() })
         })
     })
-    let api = {
+    let base = {
         child,
         pid: child.pid,
-        port,
-        events,
+        subs,
         get err() {
             return err
         },
         exited,
-        //waitEvent, 等符合條件之事件
-        waitEvent: async function(pred, msg, ms = 8000) {
-            let hit
-            await waitUntil(function() {
-                hit = events.find(pred)
-                return hit !== undefined || child.exitCode !== null
-            }, msg || 'child event', ms)
-            if (hit === undefined) {
-                throw new Error(`child exited before event: ${msg || ''} stderr=${err.slice(0, 300)}`)
-            }
-            return hit
-        },
-        //count, 符合條件之事件數
-        count: function(pred) {
-            return events.filter(pred).length
-        },
         //alive, 子行程是否仍在執行(離開碼為null)
         alive: function() {
             return child.exitCode === null && child.signalCode === null
         },
+        //cmd, 送出一個指令
+        cmd: function(o) {
+            child.stdin.write(JSON.stringify(o) + '\n')
+        },
         //quit, 要求子行程結束並回傳其離開碼
         quit: async function() {
-            if (child.exitCode === null && child.signalCode === null) {
+            if (base.alive()) {
                 try {
                     child.stdin.write('quit\n')
                 }
@@ -205,9 +228,11 @@ export async function startChild(cfg = {}, ovr = {}) {
                     //已結束
                 }
             }
-            let r = await Promise.race([exited, wait(4000).then(function() {
-                return null
+            let timer = null //子行程先結束者須清除, 否則測試行程多留PROC_MS才結束
+            let r = await Promise.race([exited, new Promise(function(resolve) {
+                timer = setTimeout(resolve, PROC_MS, null)
             })])
+            clearTimeout(timer)
             if (r === null) {
                 child.kill()
                 r = await exited
@@ -215,23 +240,139 @@ export async function startChild(cfg = {}, ovr = {}) {
             }
             return r
         },
-        //ready, 等伺服器開始監聽
+    }
+    Object.assign(base, viewOf(events, base))
+    children.add(base)
+    return base
+}
+
+
+//serverApi, 子行程內一個伺服器之操作; id為空字串者即該子行程唯一之伺服器
+let syncSeq = 0
+function serverApi(base, view, id, port) {
+    let api = Object.assign(Object.create(base), view, {
+        port,
+        //ctor, 等建構結果(ok為false表示opt無效或監聽失敗)
+        ctor: function() {
+            return api.waitEvent(function(e) {
+                return e.ev === 'ctor'
+            }, 'ctor', PROC_MS)
+        },
+        //ready, 等伺服器開始監聽且建構結果已回報, 並取得實際之埠
         ready: async function() {
-            await api.waitEvent(function(e) {
-                return e.ev === 'listening'
-            }, 'server listening')
+            let e = await api.waitEvent(function(e) {
+                return e.ev === 'listening' || (e.ev === 'ctor' && !e.ok)
+            }, 'server listening', PROC_MS)
+            if (e.ev === 'ctor') {
+                throw new Error(`server is not started: ${e.message}`) //建構已失敗者不必等到時限
+            }
+            await api.ctor()
+            api.port = e.port
             return api
         },
-    }
-    children.add(api)
+        //sync, 同步子行程之stdout: 其前已輸出之事件於返回時皆已讀入(ws連線與stdout為兩條通道, 無先後保證)
+        sync: async function() {
+            syncSeq++
+            let n = syncSeq
+            base.cmd({ cmd: 'sync', id, n })
+            await api.waitEvent(function(e) {
+                return e.ev === 'sync' && e.n === n
+            }, 'sync')
+        },
+        //closeServer, 呼叫伺服器之close()並等其完成, 回傳closed事件
+        closeServer: async function(o = {}) {
+            base.cmd(Object.assign({ cmd: 'close', id }, o))
+            return api.waitEvent(function(e) {
+                return e.ev === 'closed'
+            }, 'server closed')
+        },
+        //emitError, 使該伺服器於啟動後發出error
+        emitError: function() {
+            base.cmd({ cmd: 'emitError', id })
+        },
+    })
     return api
+}
+
+
+//childCfg, 傳給子行程之設定; ovr.port為實際綁定之埠(未給則配一個空閒埠), ovr.real為true者不改寫listen之引數(由cfg.opt之port與host決定)
+async function childCfg(cfg, ovr) {
+    let port = ovr.real ? 0 : (ovr.port !== undefined ? ovr.port : await freePort())
+    return Object.assign({}, cfg, { src: srcFile('server') }, port ? { forcePort: port } : {})
+}
+
+
+//runChild, 執行本夾之子行程腳本(以process.send回報一次)並取得其回報; 未回報即結束或逾時者拋錯
+export async function runChild(name, args) {
+    let child = fork(path.join(ROOT, 'test', 'tools', name), args, { execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true })
+    let err = ''
+    let msg = null
+    child.stderr.on('data', function(d) {
+        err += d.toString('utf8')
+    })
+    child.on('message', function(m) {
+        msg = m
+    })
+    let closed = false
+    child.on('close', function() {
+        closed = true
+    })
+    try {
+        await waitUntil(function() {
+            return msg !== null || closed
+        }, `report of ${name}`, 50000)
+        if (msg === null) {
+            throw new Error(`${name} ended without a report: ${err.slice(0, 500)}`)
+        }
+        return msg
+    }
+    finally {
+        child.kill()
+        await waitUntil(function() {
+            return closed
+        }, `${name} ended`, PROC_MS)
+    }
+}
+
+
+//startChild, 於子行程起一個本套件伺服器
+//cfg: { opt: 覆寫opt之JSON值(`{ $ref: 'undefined'|'NaN'|'Infinity'|'instance' }`表特殊值, 見comorWsChild.mjs之decode), onClientChange: 'ok'|'throw'|'reject'|'none', auth: 是否給authenticate(預設是), filter: 是否給filterFuncs(預設是), funLog: 是否給funLog(預設是), extra: 另加之函數 }
+export async function startChild(cfg = {}, ovr = {}) {
+    let full = await childCfg(cfg, ovr)
+    let base = spawnChild(full)
+    return serverApi(base, viewOf(base.events, base), '', full.forcePort)
+}
+
+
+//startPool, 起一個可容納多個伺服器之子行程, boot(cfg, ovr)於其內建立一個並等其監聽, tryBoot只等建構結果
+export function startPool(cfg = {}) {
+    let base = spawnChild(Object.assign({}, cfg, { pool: true }))
+    let n = 0
+    let tryBoot = async function(cfg = {}, ovr = {}) {
+        n++
+        let id = `s${n}`
+        let full = await childCfg(cfg, ovr)
+        let events = []
+        base.subs.set(id, events)
+        base.cmd({ cmd: 'boot', id, cfg: full })
+        let api = serverApi(base, viewOf(events, base), id, full.forcePort)
+        await api.ctor()
+        return api
+    }
+    return Object.assign(Object.create(base), {
+        tryBoot,
+        boot: async function(cfg, ovr) {
+            let api = await tryBoot(cfg, ovr)
+            return api.ready()
+        },
+    })
 }
 
 
 //openWs, 以ws套件連線(不經本套件使用者端), 用於送出任意遠端訊息並收集回覆
 export async function openWs(port, token = 'u', opt = {}) {
     let query = opt.query !== undefined ? opt.query : `?token=${encodeURIComponent(token)}`
-    let ws = new WebSocket(`ws://${HOST}:${port}/${query}`)
+    let ws = new WebSocket(`ws://${HOST}:${port}/${query}`, opt.ws)
     let msgs = [] //收到之訊息(已JSON.parse, 無法解析者為undefined)
     let raws = [] //收到之原始字串
     let closed = false
@@ -304,6 +445,18 @@ export async function openWs(port, token = 'u', opt = {}) {
         return api.waitMsg(function(m) {
             return m._id === _id
         }, ms)
+    }
+    //ask, 送出一則自訂欄位之請求(_id未給者自動帶入), 回傳其回覆之全部內容與原始文字
+    api.ask = async function(o, ms = 5000) {
+        n++
+        let _id = `ask-${n}`
+        api.send(Object.assign({ _id }, o))
+        let r = await api.waitMsg(function(m) {
+            return m._id === _id
+        }, ms)
+        let rest = Object.assign({}, r)
+        delete rest._id
+        return { rest, raw: raws[msgs.indexOf(r)] }
     }
     return api
 }
@@ -386,6 +539,10 @@ export async function openNet(port, query = '?token=u') {
     return {
         sock,
         status: Number((head.match(/^HTTP\/1\.1 (\d+)/) || [])[1]),
+        //data, 至今收到之全部位元組(含握手之回應)
+        data: function() {
+            return Buffer.concat(chunks)
+        },
         send: function(buf) {
             sock.write(buf)
         },
@@ -404,7 +561,7 @@ export async function openNet(port, query = '?token=u') {
 }
 
 
-//startFixture, 夾具伺服器(以ws套件自建, 不是本套件): 用於驗證使用者端行為; handler(wsc, req, api)可自訂回覆; 回傳 { port, url, clients, requests, close, terminateAll }
+//startFixture, 夾具伺服器(以ws套件自建, 不是本套件): 用於驗證使用者端行為; handler(wsc, req, api)可自訂回覆; 回傳 { port, url, clients, requests, close, terminateAll }; 建立後即登記, 由closeFixtures一併關閉
 export async function startFixture(handler, opt = {}) {
     let port = opt.port !== undefined ? opt.port : await freePort()
     let requests = [] //握手之req.url
@@ -447,6 +604,7 @@ export async function startFixture(handler, opt = {}) {
             })
         },
     }
+    fixtures.push(api)
     return api
 }
 
@@ -454,6 +612,122 @@ export async function startFixture(handler, opt = {}) {
 //funcsReply, 標準之getFuncs回覆(夾具伺服器用)
 export function funcsReply(msg, funcs) {
     return JSON.stringify({ token: msg.token, _id: msg._id, func: msg.func, output: { sys: 'sys', funcs } })
+}
+
+
+//reply, 夾具伺服器對一則請求之回覆
+export function reply(wsc, msg, extra) {
+    wsc.send(JSON.stringify(Object.assign({ token: msg.token, _id: msg._id, func: msg.func }, extra)))
+}
+
+
+//fixtures, 由startFixture、serve、startMute建立之夾具伺服器, 於每個測試結束時以closeFixtures一併關閉
+let fixtures = []
+export async function closeFixtures() {
+    for (let f of fixtures.splice(0)) {
+        await f.close()
+    }
+}
+
+
+//serve, 起夾具伺服器: table[func](wsc, msg, f)自訂回覆(未列者不回覆), names為getFuncs回覆之函數名稱(或函數(wsc, msg)自訂回覆); f.msgs為收到之全部請求, f.hold為true時握手暫不放行
+export async function serve(table = {}, names = null) {
+    let msgs = []
+    let pend = []
+    let allow = true //握手放行之判定值(夾具一律放行)
+    let f = null
+    f = await startFixture(function(wsc) {
+        wsc.on('message', function(m) {
+            let msg = null
+            try {
+                msg = JSON.parse(Buffer.from(m).toString('utf8'))
+            }
+            catch (err) {
+                return
+            }
+            msgs.push(msg)
+            if (msg.func === 'getFuncs') {
+                if (typeof names === 'function') {
+                    names(wsc, msg, f)
+                }
+                else {
+                    wsc.send(funcsReply(msg, names === null ? Object.keys(table) : names))
+                }
+                return
+            }
+            let h = table[msg.func]
+            if (h) {
+                h(wsc, msg, f)
+            }
+        })
+    }, {
+        verifyClient: function(info, cb) {
+            f.attempts++
+            if (f.hold) {
+                pend.push(cb)
+            }
+            else {
+                cb(allow)
+            }
+        },
+    })
+    f.msgs = msgs
+    f.attempts = 0 //收到之握手數(含尚未放行者)
+    f.hold = false
+    f.release = function() {
+        f.hold = false
+        for (let cb of pend.splice(0)) {
+            cb(allow)
+        }
+    }
+    //close, 關閉前先放行被扣住之握手(否則其連線不在clients內, 伺服器無法關閉)
+    let origClose = f.close
+    f.close = function() {
+        f.release()
+        return origClose()
+    }
+    f.callsOf = function(func) {
+        return msgs.filter(function(m) {
+            return m.func === func
+        })
+    }
+    return f
+}
+
+
+//startMute, 夾具伺服器: 完成握手後不再回應任何框(含不回關閉框); 回傳 { url, attempts(), close }
+export async function startMute() {
+    let n = 0
+    let socks = []
+    let s = http.createServer()
+    s.on('upgrade', function(req, sock) {
+        n++
+        socks.push(sock)
+        sock.on('error', function() {})
+        let accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+        sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+        sock.resume()
+    })
+    await new Promise(function(resolve, reject) {
+        s.once('error', reject)
+        s.listen(0, HOST, resolve)
+    })
+    let f = {
+        url: `ws://${HOST}:${s.address().port}`,
+        attempts: function() {
+            return n
+        },
+        close: function() {
+            return new Promise(function(resolve) {
+                for (let sock of socks) {
+                    sock.destroy()
+                }
+                s.close(resolve)
+            })
+        },
+    }
+    fixtures.push(f)
+    return f
 }
 
 
@@ -551,18 +825,22 @@ export function spyPendings() {
 }
 
 
-//trackReconn, 追蹤使用者端之1秒重連計時器: 計時器改為unref(不使行程因之無法結束, 使用者端尚無close()), 每個測試結束時清除並於其後暫停排程(inert), 下一個測試開始時恢復; 以呼叫堆疊含WComorWebsocketClient辨識, 不影響他處之setTimeout
+//trackReconn, 追蹤使用者端之計時器(1秒之重連與2秒之關閉等待; 以呼叫堆疊含WComorWebsocketClient辨識, 不影響他處之setTimeout): 重連計時器改為unref, 每個測試結束時清除並於其後暫停排程(inert), 下一個測試開始時恢復, 使未呼叫close()之使用者端不使行程無法結束; 已觸發與已被clearTimeout清除者不計
 export function trackReconn() {
     let orig = global.setTimeout
+    let origClear = global.clearTimeout
     let timers = new Set()
     let stopped = false
     global.setTimeout = function(fn, ms, ...rest) {
-        if (ms === 1000 && /WComorWebsocketClient/.test(new Error().stack || '')) {
-            if (stopped) {
+        if ((ms === 1000 || ms === 2000) && /WComorWebsocketClient/.test(new Error().stack || '')) {
+            if (ms === 1000 && stopped) {
                 return orig(function() {}, 0)
             }
-            let t = orig(fn, ms, ...rest)
-            if (t !== null && typeof t === 'object' && typeof t.unref === 'function') {
+            let t = orig(function() {
+                timers.delete(t)
+                fn()
+            }, ms, ...rest)
+            if (ms === 1000) {
                 t.unref()
             }
             timers.add(t)
@@ -570,9 +848,13 @@ export function trackReconn() {
         }
         return orig(fn, ms, ...rest)
     }
+    global.clearTimeout = function(t) {
+        timers.delete(t)
+        return origClear(t)
+    }
     function clearAll() {
         for (let t of timers) {
-            clearTimeout(t)
+            origClear(t)
         }
         timers.clear()
     }
@@ -581,13 +863,14 @@ export function trackReconn() {
         begin: function() {
             stopped = false
         },
-        //endTest, 測試結束: 清除重連計時器並暫停排程(已在途之連線嘗試於數毫秒內落定, 其後不再排程)
+        //endTest, 測試結束: 清除計時器並暫停重連之排程(已在途之連線嘗試於數毫秒內落定, 其後不再排程)
         endTest: async function() {
             stopped = true
             clearAll()
             await wait(40)
             clearAll()
         },
+        //pending, 尚未觸發亦未被清除之計時器數
         pending: function() {
             return timers.size
         },
@@ -595,6 +878,37 @@ export function trackReconn() {
             stopped = true
             clearAll()
             global.setTimeout = orig
+            global.clearTimeout = origClear
+        },
+    }
+}
+
+
+//makeMirror, 於test/_tmp/<name>/建立使用端副本(受測原始碼, 只把下層之匯入來源換為同夾之替身下層; 其餘相依向上解析至本庫之node_modules), 回傳{ Client, remove }
+export async function makeMirror(name) {
+    let dir = path.join(ROOT, 'test', '_tmp', name)
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.mkdirSync(dir, { recursive: true })
+    let imp = `from 'w-websocket-client/src/WWebsocketClient.mjs'`
+    let code = fs.readFileSync(srcFile('client'), 'utf8')
+    if (code.split(imp).length !== 2) {
+        throw new Error('the import of the downstream must appear exactly once in the tested source')
+    }
+    fs.writeFileSync(path.join(dir, 'WComorWebsocketClient.mjs'), code.replace(imp, `from './comorWsStubWsc.mjs'`))
+    fs.copyFileSync(path.join(ROOT, 'test', 'tools', 'comorWsStubWsc.mjs'), path.join(dir, 'comorWsStubWsc.mjs'))
+    fs.cpSync(path.join(path.dirname(srcFile('client')), 'util'), path.join(dir, 'util'), { recursive: true })
+    let m = await import(pathToFileURL(path.join(dir, 'WComorWebsocketClient.mjs')).href)
+    return {
+        Client: m.default,
+        remove: function() {
+            delete globalThis.__cwStubPlan
+            fs.rmSync(dir, { recursive: true, force: true })
+            try {
+                fs.rmdirSync(path.dirname(dir)) //test/_tmp 已空才移除
+            }
+            catch (err) {
+                //非空(他測試使用中)或已不存在
+            }
         },
     }
 }

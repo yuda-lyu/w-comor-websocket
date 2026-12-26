@@ -1,91 +1,23 @@
 //api層: 本套件使用者端(於本程序內建立, 只連127.0.0.1之夾具伺服器或子行程伺服器)之連線設定、呼叫落定、重連與函數綁定
 //案名前綴對應規則帳本(sgud/rule/rulebook.md): 〈C1〉連線設定 〈C2〉呼叫必落定 〈C3〉重連 〈C4〉函數綁定 〈C5〉回呼 〈C6〉與本套件伺服器之端對端
-//使用者端尚無close(): 每個測試結束時由trackReconn清除其1秒重連計時器並暫停排程, 夾具伺服器隨之關閉, 使行程能自然結束
+//本檔各案不呼叫使用者端之close()(關閉之各案見api-client-close.test.mjs): 每個測試結束時由trackReconn清除其1秒重連計時器並暫停排程, 夾具伺服器隨之關閉, 使行程能自然結束
+import os from 'os'
 import assert from 'assert'
-import fs from 'fs'
-import path from 'path'
-import { fileURLToPath, pathToFileURL } from 'url'
+import { inspect } from 'util'
+import attempt from 'lodash-es/attempt.js'
+import isError from 'lodash-es/isError.js'
+import toPath from 'lodash-es/toPath.js'
 import {
-    srcFile, loadClient, startFixture, funcsReply, startChild, killAll, freePort, WebSocket,
-    wait, waitUntil, watchUnhandled, spyEvem, spyHttpRequest, spyPendings, trackReconn, settle, stillPending
+    loadClient, startFixture, serve, closeFixtures, reply, funcsReply, makeMirror, startChild, runChild, killAll, freePort, WebSocket,
+    wait, waitUntil, yieldLoop, watchUnhandled, spyEvem, spyHttpRequest, spyPendings, trackReconn, settle, stillPending
 } from './tools/comorWsTools.mjs'
+import { bindNames, runNames, bindInChild } from './tools/comorWsBind.mjs'
 
 
 let Client = null
 let guard = null
-let fixtures = []
 let uw = null
 let leaks = []
-
-
-//reply, 夾具伺服器對一則請求之回覆
-function reply(wsc, msg, extra) {
-    wsc.send(JSON.stringify(Object.assign({ token: msg.token, _id: msg._id, func: msg.func }, extra)))
-}
-
-
-//serve, 起夾具伺服器: table[func](wsc, msg, f)自訂回覆(未列者不回覆), names為getFuncs回覆之函數名稱(或函數(wsc, msg)自訂回覆); f.msgs為收到之全部請求, f.hold為true時握手暫不放行
-async function serve(table = {}, names = null) {
-    let msgs = []
-    let pend = []
-    let allow = true //握手放行之判定值(夾具一律放行)
-    let f = null
-    f = await startFixture(function(wsc) {
-        wsc.on('message', function(m) {
-            let msg = null
-            try {
-                msg = JSON.parse(Buffer.from(m).toString('utf8'))
-            }
-            catch (err) {
-                return
-            }
-            msgs.push(msg)
-            if (msg.func === 'getFuncs') {
-                if (typeof names === 'function') {
-                    names(wsc, msg, f)
-                }
-                else {
-                    wsc.send(funcsReply(msg, names === null ? Object.keys(table) : names))
-                }
-                return
-            }
-            let h = table[msg.func]
-            if (h) {
-                h(wsc, msg, f)
-            }
-        })
-    }, {
-        verifyClient: function(info, cb) {
-            if (f.hold) {
-                pend.push(cb)
-            }
-            else {
-                cb(allow)
-            }
-        },
-    })
-    f.msgs = msgs
-    f.hold = false
-    f.release = function() {
-        f.hold = false
-        for (let cb of pend.splice(0)) {
-            cb(allow)
-        }
-    }
-    //close, 關閉前先放行被扣住之握手(否則其連線不在clients內, 伺服器無法關閉)
-    let origClose = f.close
-    f.close = function() {
-        f.release()
-        return origClose()
-    }
-    f.callsOf = function(func) {
-        return msgs.filter(function(m) {
-            return m.func === func
-        })
-    }
-    fixtures.push(f)
-    return f
-}
 
 
 //connect, 建立使用者端並等其取得函數(逾時拋錯), rec為各回呼之紀錄
@@ -134,9 +66,7 @@ describe('api-client', function() {
 
     afterEach(async function() {
         await guard.endTest()
-        for (let f of fixtures.splice(0)) {
-            await f.close()
-        }
+        await closeFixtures()
         await killAll()
         let n = await uw.stop()
         if (n > 0) {
@@ -352,8 +282,9 @@ describe('api-client', function() {
             })
         })
 
-        let badUrls = [['未給', undefined], ['null', null], ['空字串', ''], ['數字', 5], ['true', true], ['物件', {}], ['陣列', ['ws://x']], ['函數', function() {}]]
-        badUrls.forEach(function([name, v]) {
+        //給了而無效者之收拒見api-client-close.test.mjs
+        let unsetUrls = [['未給', undefined], ['null', null]]
+        unsetUrls.forEach(function([name, v]) {
             it(`url為${name}: 視為未給, 連往預設ws://localhost:8080(以攔截器改連夾具)`, async function() {
                 let f = await serve({})
                 let spy = spyHttpRequest(f.port)
@@ -485,7 +416,7 @@ describe('api-client', function() {
             assert.deepStrictEqual(reads, { url: 1, token: 1 })
         })
 
-        it('opt.debug為true時: 無效之url與四個回呼各以固定詞彙警告並帶預設值說明(不含傳入之值); token給了而無效不屬警告而是reject, 不經funLog', async function() {
+        it('opt.debug為true時: 無效之四個回呼與未宣告之鍵各以固定詞彙警告(不含傳入之值); token與url給了而無效不屬警告而是reject, 不經funLog', async function() {
 
             //同一tag與key每個行程只警告一次, 故本案須為本檔唯一以debug為true建立使用端者
             let f = await serve({})
@@ -493,21 +424,24 @@ describe('api-client', function() {
             let msgs = []
             try {
 
-                //token無效(strict)者reject, 其前不輸出任何警告(token先於其他鍵讀取, 不消耗其他鍵之警告額度)
-                let bad = await settle(new Client({
-                    url: 5,
-                    token: String.fromCharCode(0xD800),
-                    debug: true,
-                    funLog: function(m) {
-                        msgs.push(m)
-                    },
-                }), 2000)
-                assert.strictEqual(bad.state, 'rejected')
-                assert.strictEqual(bad.error.message, 'invalid opt.token: must be a non-empty well-formed string')
-                assert.deepStrictEqual(msgs, [])
+                //token與url無效(strict)者reject, 其前不輸出任何警告(兩者先於其他鍵讀取, 不消耗其他鍵之警告額度)
+                for (let [extra, message] of [
+                    [{ url: 5, token: String.fromCharCode(0xD800) }, 'invalid opt.token: must be a non-empty well-formed string'],
+                    [{ url: 5 }, 'invalid opt.url: must be a non-empty string'],
+                ]) {
+                    let bad = await settle(new Client(Object.assign({
+                        debug: true,
+                        funLog: function(m) {
+                            msgs.push(m)
+                        },
+                    }, extra)), 2000)
+                    assert.strictEqual(bad.state, 'rejected')
+                    assert.strictEqual(bad.error.message, message)
+                    assert.deepStrictEqual(msgs, [])
+                }
 
                 let st = await settle(new Client({
-                    url: 5,
+                    urls: secret,
                     open: secret,
                     close: secret,
                     error: secret,
@@ -524,13 +458,140 @@ describe('api-client', function() {
             }
             let tag = '[w-comor-websocket WComorWebsocketClient]'
             assert.deepStrictEqual(msgs, [
-                `${tag} invalid opt.url: must be a non-empty string, using default ws://localhost:8080`,
+                `${tag} invalid opt.urls: unknown option, ignored`,
                 `${tag} invalid opt.open: must be a function, using default none`,
                 `${tag} invalid opt.close: must be a function, using default none`,
                 `${tag} invalid opt.error: must be a function, using default none`,
                 `${tag} invalid opt.reconn: must be a function, using default none`,
             ])
             assert.strictEqual(msgs.join('\n').includes(secret), false)
+        })
+    })
+
+
+    //網址只解析一次, 檢查所得之主機即連線之主機: 各網址於子行程建立使用端, 攔下連線而不連出; Node.js用ws, 瀏覽器用下層之瀏覽器建置檔與替身WebSocket
+    describe('〈C1〉opt.url之收受與實際連往之處', function() {
+        let MSG = 'invalid opt.url: can not create a connection'
+        let seg = 'a'.repeat(63)
+
+        //收受: [網址, 應開啟之網址]; token為T
+        let accepted = [
+            ['ws://srv', 'ws://srv/?token=T'],
+            ['wss://srv', 'wss://srv/?token=T'],
+            ['WS://SRV:80/a', 'ws://srv/a?token=T'],
+            ['Wss://srv:443/a', 'wss://srv/a?token=T'],
+            ['ws://srv:65535', 'ws://srv:65535/?token=T'],
+            [' ws://srv:1 ', 'ws://srv:1/?token=T'],
+            ['\t\r\n\u3000\ufeffws://srv:1/a \t', 'ws://srv:1/a?token=T'],
+            ['ws://srv:1/a%0A%20b?x=%00', 'ws://srv:1/a%0A%20b?x=%00&token=T'],
+            ['ws://s_r-v.example.:1', 'ws://s_r-v.example.:1/?token=T'],
+
+            //只有尾端一個#者沒有片段
+            ['ws://srv:1#', 'ws://srv:1/?token=T'],
+            ['wss://srv/a?x=1#', 'wss://srv/a?x=1&token=T'],
+
+            //主機以解析後之形式判斷與連線
+            ['ws://中文.example:1', 'ws://xn--fiq228c.example:1/?token=T'],
+            ['ws://ＳＲＶ:1', 'ws://srv:1/?token=T'],
+            ['ws://s%72v:1', 'ws://srv:1/?token=T'],
+            ['ws://１２７.0.0.1:1', 'ws://127.0.0.1:1/?token=T'],
+            ['ws://[::1]:1', 'ws://[::1]:1/?token=T'],
+            ['wss://[0:0:0:0:0:0:0:1]/x?y=2', 'wss://[::1]/x?y=2&token=T'],
+
+            //主機之長度上限: 各段63, 總長253
+            [`ws://${seg}:1`, `ws://${seg}:1/?token=T`],
+            [`ws://${seg}.${seg}.${seg}.${'b'.repeat(61)}:1`, `ws://${seg}.${seg}.${seg}.${'b'.repeat(61)}:1/?token=T`],
+
+            //主機以外之各部分不限字元, 照常送出
+            ['ws://u$:p,z@srv:1', 'ws://u$:p,z@srv:1/?token=T'],
+            ['ws://srv:1/$a,b;c/{d}?q=~*&token=old&r=$x', 'ws://srv:1/$a,b;c/%7Bd%7D?q=~*&r=$x&token=T'],
+        ]
+
+        //拒收
+        let refused = [
+            //協定不是ws與wss, 含漏寫協定
+            ...['http', 'https', 'HTTP', 'ftp', 'file', 'mqtt', 'ws+unix', 'wss+unix', 'wsx', 'wsss', 'xws', 'w', 's'].map((v) => `${v}://srv:1/x`),
+            'ws+unix:///x/y', 'ws+unix:/x/y:/api', 'srv:1', 'localhost:8080', '//srv:1', '/x', 'not a url', ' ',
+
+            //無法解析
+            'ws://', 'ws:///', 'ws://:80', 'ws://srv:65536', 'ws://srv:1x', 'ws://a b:1', 'ws://[::1', 'ws://[1::zz]:1',
+
+            //協定後之斜線不是兩個
+            'ws:srv:1', 'ws:/srv:1', 'ws:///srv:1', 'ws:///api', 'ws:////srv', 'wss:///srv', 'ws:\\\\srv:1', 'ws:/\\srv:1', 'ws://\\srv:1', 'ws:/\t/srv:1', 'ws://\t/srv:1',
+
+            //去頭尾空白後任何一處含空白或控制字元: 各處各一
+            ...[' ', '\t', '\n', '\r', '\v', '\f', '\u00a0', '\u2028', '\u3000', '\ufeff', '\0', '\x01', '\x1f', '\x7f', '\x85', '\x9f'].flatMap((v) => [`w${v}s://srv:1`, `ws:/${v}/srv:1`, `ws://${v}srv:1`, `ws://s${v}rv:1`, `ws://srv${v}:1`, `ws://srv:${v}1`, `ws://srv:1${v}/`, `ws://u${v}:p@srv:1`, `ws://srv:1/a${v}b`, `ws://srv:1/?a${v}b`, `ws://[::${v}1]:1`]),
+
+            //主機含不收之字元: 起首、中段、結尾
+            ...['{', '}', '"', '\'', '`', ';', '!', '$', '&', '(', ')', '*', ',', '=', '~', '+'].flatMap((v) => [`ws://${v}srv:1`, `wss://s${v}rv:1`, `ws://srv${v}:1`]),
+            'ws://$host:1', `ws://\${host}:1`, 'ws://srv1,srv2:1',
+
+            //主機過長: 單段64, 總長254
+            `ws://${'a'.repeat(64)}:1`, `ws://srv.${'a'.repeat(64)}.x:1`, `ws://${'a'.repeat(300)}:1`, `ws://${seg}.${seg}.${seg}.${'b'.repeat(62)}:1`,
+
+            //埠為0
+            'ws://srv:0', 'wss://srv:00/x',
+        ]
+
+        for (let mode of ['node', 'browser']) {
+            describe(mode === 'node' ? 'Node.js' : '瀏覽器(下層之瀏覽器建置檔加替身WebSocket)', function() {
+                let r = null
+
+                before(async function() {
+                    r = await runChild('comorWsUrlChild.mjs', [mode, JSON.stringify([...accepted.map((v) => v[0]), ...refused]), '20000'])
+                })
+
+                it(`${accepted.length}種可用之網址: 連往所寫之主機、埠、路徑與查詢(主機為IPv6者亦同), 只開啟一次`, function() {
+                    let expected = accepted.map(function([url, open]) {
+                        let u = new URL(open)
+                        let secure = u.protocol === 'wss:'
+                        let o = {
+                            secure,
+                            ipc: null,
+                            host: mode === 'node' ? u.hostname.replace(/^\[|\]$/g, '') : u.hostname, //ws交給net之IPv6位址不帶方括號
+                            port: u.port || (secure ? '443' : '80'),
+                            path: u.pathname + u.search,
+                            auth: u.username ? `${u.username}:${u.password}` : null,
+                        }
+                        return { url, opened: [o], err: null }
+                    })
+                    assert.deepStrictEqual(r.rows.slice(0, accepted.length).map(({ url, opened, err }) => ({ url, opened, err })), expected)
+                })
+
+                it(`${refused.length}種不可用之網址(協定、斜線數、空白與控制字元、主機之字元與長度、埠0、無法解析): 建構所回傳之Promise以固定訊息reject, 不連線、不起計時器、不讀其餘之鍵`, function() {
+                    let expected = refused.map(function(url) {
+                        return { url, opened: [], err: MSG, timers: 0, reads: [] }
+                    })
+                    assert.deepStrictEqual(r.rows.slice(accepted.length), expected)
+                })
+
+                it('固定種子之隨機網址20000筆: 開啟者之協定、主機、埠、路徑與查詢皆與該網址以URL解析所得相同, 收拒皆符規則', function() {
+                    assert.deepStrictEqual(r.stat.diffs, [])
+                    assert.deepStrictEqual(r.stat.odds, [])
+                    assert.strictEqual(r.stat.opened + r.stat.refused, 20000)
+                    assert.ok(r.stat.opened >= 1000 && r.stat.refused >= 1000, `both kinds are covered (${r.stat.opened}, ${r.stat.refused})`)
+                })
+            })
+        }
+    })
+
+
+    describe('〈C2〉收到之訊息以型別判定, 不看執行環境', function() {
+
+        it('Web Worker(沒有window與Buffer): 取得函數並可呼叫, 先收到之二進位框略過, 沒有未捕捉之錯誤', async function() {
+            let f = await startFixture(function(wsc) {
+                wsc.send(Buffer.from([1, 2, 3]))
+                wsc.on('message', function(m) {
+                    let msg = JSON.parse(m.toString())
+                    if (msg.func === 'getFuncs') {
+                        wsc.send(funcsReply(msg, ['f']))
+                        return
+                    }
+                    reply(wsc, msg, { output: msg.input + 1 })
+                })
+            })
+            let r = await runChild('comorWsWorkerChild.mjs', [f.url])
+            assert.deepStrictEqual(r, { buffer: 'undefined', st: 'resolved', funcs: ['f'], value: 2, calls: ['open'], errs: [] })
         })
     })
 
@@ -593,10 +654,10 @@ describe('api-client', function() {
         let rejShapes = [
             ['無name與code', { err: 'only message' }, 'only message', false, false],
             ['err為數字', { err: 5 }, '5', false, false],
-            ['output為null', null, '', false, false],
-            ['output無err', {}, '', false, false],
+            ['output為null', null, 'unknown error', false, false],
+            ['output無err', {}, 'unknown error', false, false],
             ['code為數字0(有值)', { err: 'x', code: 0 }, 'x', false, true],
-            ['err為轉字串會拋錯之物件(自帶非函數之toString)', { err: { toString: 1 }, name: 'N' }, '', true, false],
+            ['err為轉字串會拋錯之物件(自帶非函數之toString)', { err: { toString: 1 }, name: 'N' }, '{"toString":1}', true, false],
         ]
         rejShapes.forEach(function([name, out, msg, hasName, hasCode]) {
             it(`reject為true且${name}: 仍以REMOTE_ERROR拒絕, 屬性依有無帶出`, async function() {
@@ -646,7 +707,7 @@ describe('api-client', function() {
                         throw new Error('toJSON failed')
                     },
                 }
-            }, 'can not send: bad, toJSON failed'],
+            }],
             ['toJSON拋出其message存取器會拋錯之值', function() {
                 return {
                     toJSON() {
@@ -658,7 +719,7 @@ describe('api-client', function() {
                         }
                     },
                 }
-            }, 'can not send: bad, '],
+            }],
             ['toJSON拋出不帶message之值', function() {
                 return {
                     toJSON() {
@@ -666,9 +727,9 @@ describe('api-client', function() {
                         throw {}
                     },
                 }
-            }, 'can not send: bad, '],
+            }],
         ]
-        bads.forEach(function([name, mkInput, expMsg]) {
+        bads.forEach(function([name, mkInput]) {
             it(`輸入含${name}: 立即以W_COMOR_INVALID_INPUT拒絕, 不送出, 不殘留監聽與待回覆登記, 其後呼叫照常`, async function() {
                 let sp = spyEvem()
                 let pend = spyPendings()
@@ -686,12 +747,7 @@ describe('api-client', function() {
                     assert.strictEqual(st.state, 'rejected')
                     assert.strictEqual(st.error.code, 'W_COMOR_INVALID_INPUT')
                     assert.ok(st.error instanceof Error)
-
-                    //訊息為'can not send: <函數名稱>, <原生錯誤訊息>', 原生訊息無法取得時為空字串(不為undefined)
-                    assert.ok(st.error.message.startsWith('can not send: bad, '), st.error.message)
-                    if (expMsg !== undefined) {
-                        assert.strictEqual(st.error.message, expMsg)
-                    }
+                    assert.strictEqual(st.error.message, 'can not serialize input', '固定訊息, 不含原生錯誤訊息')
                     assert.strictEqual(await wo.good(null), 'good')
                     assert.strictEqual(f.callsOf('bad').length, 0, 'nothing is sent')
                     assert.deepStrictEqual(sp.leftover(), [])
@@ -747,13 +803,11 @@ describe('api-client', function() {
                 let st = await settle(wo.throws(null))
                 assert.strictEqual(st.state, 'rejected')
                 assert.strictEqual(st.error.code, 'W_COMOR_INVALID_INPUT')
-
-                //訊息為'can not send: <函數名稱>, <原生錯誤訊息>', 拋出之值不帶message時為空字串(不為undefined)
-                assert.strictEqual(st.error.message, 'can not send: throws, send exploded')
+                assert.strictEqual(st.error.message, 'can not send: throws', '固定訊息, 不含原生錯誤訊息')
                 let st2 = await settle(wo.throwsBare(null))
                 assert.strictEqual(st2.state, 'rejected')
                 assert.strictEqual(st2.error.code, 'W_COMOR_INVALID_INPUT')
-                assert.strictEqual(st2.error.message, 'can not send: throwsBare, ')
+                assert.strictEqual(st2.error.message, 'can not send: throwsBare')
                 assert.strictEqual(await wo.good(null), 'good')
                 assert.strictEqual(sentIds.length, 2)
                 assert.strictEqual(pend.has(sentIds[0]), false)
@@ -794,7 +848,7 @@ describe('api-client', function() {
                 let st = await settle(wo.cbfail(null))
                 assert.strictEqual(st.state, 'rejected')
                 assert.strictEqual(st.error.code, 'W_COMOR_DISCONNECTED')
-                assert.strictEqual(st.error.message, 'connection is closed before getting the reply')
+                assert.strictEqual(st.error.message, 'can not send: cbfail')
                 assert.strictEqual(rec.error.length, 1)
                 assert.strictEqual(rec.error[0].message, 'write failed')
                 assert.strictEqual(await wo.good(null), 'good')
@@ -1049,7 +1103,7 @@ describe('api-client', function() {
             assert.ok(rec.close.length >= 2)
             assert.ok(rec.reconn[1] - rec.reconn[0] >= 900, `retry interval about 1s (got ${rec.reconn[1] - rec.reconn[0]}ms)`)
             assert.strictEqual(rec.open.length, 0)
-            let f = await startFixture(function(wsc) {
+            await startFixture(function(wsc) {
                 wsc.on('message', function(m) {
                     let msg = JSON.parse(Buffer.from(m).toString('utf8'))
                     if (msg.func === 'getFuncs') {
@@ -1060,7 +1114,6 @@ describe('api-client', function() {
                     }
                 })
             }, { port })
-            fixtures.push(f)
             let st = await settle(pm, 8000)
             assert.strictEqual(st.state, 'resolved')
             assert.strictEqual(await st.value.f(null), 'up')
@@ -1126,7 +1179,6 @@ describe('api-client', function() {
                     cb(denied, 401, 'Unauthorized')
                 },
             })
-            fixtures.push(f)
             let r = failLog(f.url)
             await waitUntil(function() {
                 return r.at.reconn !== undefined && r.at.reconn.length >= 2
@@ -1135,7 +1187,7 @@ describe('api-client', function() {
             assert.ok(attempts >= 2 && attempts <= r.at.reconn.length + 1, `each attempt handshakes once (attempts ${attempts}, reconn ${r.at.reconn.length})`)
         })
 
-        //網址無法建立連線(下層回傳error物件): 無法解析、含非空片段(#frag; 僅尾端之空片段#可連)、相對網址、ws與wss以外之協定(ftp); 夾具伺服器開著而未收到任何握手, 證明確未連線
+        //網址無法建立連線: 無法解析、相對網址、ws與wss以外之協定、主機不可用者於讀取時即拒; 含非空片段者(#frag; 僅尾端之空片段#可連)由下層回傳error物件; 夾具伺服器開著而未收到任何握手, 證明確未連線
         let unusableUrls = [
             ['無法解析', function() {
                 return 'not a url'
@@ -1152,10 +1204,16 @@ describe('api-client', function() {
             ['ftp協定', function(f) {
                 return `ftp://127.0.0.1:${f.port}/`
             }],
+            ['http協定', function(f) {
+                return `http://127.0.0.1:${f.port}/`
+            }],
+            ['埠為0', function() {
+                return 'ws://127.0.0.1:0/'
+            }],
         ]
-        //首次建構即回error物件: 設定錯誤不會自癒(url於建構時讀一次), 建構所回傳之Promise以固定訊息reject(不回顯網址、無code)並停止重連(不起計時器、不呼叫reconn回呼、不呼叫其餘回呼); 連線被拒、握手被拒等走error與close事件者不受影響(上列〈C3〉兩案)
+        //首次建構即遇者: 設定錯誤不會自癒(url於建構時讀一次), 建構所回傳之Promise以固定訊息reject(不回顯網址、無code)並停止重連(不起計時器、不呼叫reconn回呼、不呼叫其餘回呼); 連線被拒、握手被拒等走error與close事件者不受影響(上列〈C3〉兩案)
         unusableUrls.forEach(function([name, mk]) {
-            it(`網址${name}(下層回傳error物件): 建構所回傳之Promise以固定訊息reject, 不連線(夾具未收到握手), 不起重連計時器, 不呼叫任何回呼`, async function() {
+            it(`網址${name}: 建構所回傳之Promise以固定訊息reject, 不連線(夾具未收到握手), 不起重連計時器, 不呼叫任何回呼`, async function() {
                 let f = await serve({})
                 let rec = { open: 0, close: 0, error: 0, reconn: 0 }
                 let url = mk(f)
@@ -1210,31 +1268,16 @@ describe('api-client', function() {
 
         //重連時才遇error物件或下層建構拋錯(公開API無法觸發: url於建立時讀一次, 重連時不變, 故以替身下層觸發): 只有首次建構(首次呼叫core)即遇者reject並停止重連, 其後遇之維持現行重連(不reject、不停止, 每約1秒通知reconn)
         describe('下層回傳error物件或建構拋錯(替身下層): 首次建構reject, 重連時維持現行重連', function() {
-            let dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '_tmp', 'c3-later-error')
+            let mirror = null
             let Mirror = null
 
             before(async function() {
-
-                //使用端副本(受測原始碼, 只把下層之匯入來源換為同夾之替身下層; 其餘相依向上解析至本庫之node_modules)與替身下層
-                fs.rmSync(dir, { recursive: true, force: true })
-                fs.mkdirSync(dir, { recursive: true })
-                let imp = `from 'w-websocket-client/src/WWebsocketClient.mjs'`
-                let code = fs.readFileSync(srcFile('client'), 'utf8')
-                assert.strictEqual(code.split(imp).length, 2, 'the import of the downstream appears exactly once in the tested source')
-                fs.writeFileSync(path.join(dir, 'WComorWebsocketClient.mjs'), code.replace(imp, `from './comorWsStubWsc.mjs'`))
-                fs.copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'tools', 'comorWsStubWsc.mjs'), path.join(dir, 'comorWsStubWsc.mjs'))
-                Mirror = (await import(pathToFileURL(path.join(dir, 'WComorWebsocketClient.mjs')).href)).default
+                mirror = await makeMirror('c3-later-error')
+                Mirror = mirror.Client
             })
 
             after(function() {
-                delete globalThis.__cwStubPlan
-                fs.rmSync(dir, { recursive: true, force: true })
-                try {
-                    fs.rmdirSync(path.dirname(dir)) //test/_tmp 已空才移除
-                }
-                catch (err) {
-                    //非空(他測試使用中)或已不存在
-                }
+                mirror.remove()
             })
 
             //首次建構之下層建構拋錯(真正之下層只對無效token拋錯而已被拒收, 公開API無法觸發, 故以替身): 同樣reject固定訊息(不回顯拋出之訊息、無code)並停止, 不起計時器、不通知任何回呼
@@ -1360,22 +1403,51 @@ describe('api-client', function() {
 
         let notArr = [['字串', 'abc'], ['類陣列物件', { length: 1, 0: 'a' }], ['數字', 5], ['true', true], ['物件', { a: 1 }]]
         notArr.forEach(function([name, v]) {
-            it(`funcs為${name}(非陣列): 不綁定, 不落定; 之後收到合法之funcs才綁定`, async function() {
+            it(`funcs為${name}(非陣列): 不綁定, 不落定; 重連後取得合法之funcs才綁定`, async function() {
                 let sent = 0
                 let f = await serve({}, function(wsc, msg) {
                     sent++
-                    wsc.send(JSON.stringify({ token: msg.token, _id: msg._id, func: 'getFuncs', output: { sys: 'sys', funcs: v } }))
+                    reply(wsc, msg, { output: { sys: 'sys', funcs: sent === 1 ? v : ['ok'] } })
                 })
                 let pm = new Client({ url: f.url, token: 'u' })
                 await waitUntil(function() {
                     return sent >= 1
                 }, 'getFuncs answered')
                 assert.strictEqual(await stillPending(pm, 300), true, 'the funcs list is not an array, so nothing is bound')
-                f.clients[0].send(funcsReply({ token: 'u', _id: 'x', func: 'getFuncs' }, ['ok']))
-                let st = await settle(pm, 3000)
+                f.terminateAll()
+                let st = await settle(pm, 5000)
                 assert.strictEqual(st.state, 'resolved')
                 assert.deepStrictEqual(Object.keys(st.value), ['ok'])
             })
+        })
+
+        it('只採本連線取名單之回覆: 伺服器端先送來而形狀似名單之訊息(不帶識別碼、識別碼不符)不使建構落定, 其後之名單照常綁定; opt.error 0次', async function() {
+            let hold = null
+            let f = await serve({}, function(wsc, msg) {
+                for (let extra of [{}, { _id: 'x' }, { _id: null }, { _id: msg._id + '0' }]) {
+                    wsc.send(JSON.stringify({ ...extra, func: 'getFuncs', output: { sys: 'sys', funcs: ['fake'] } }))
+                }
+                hold = function() {
+                    wsc.send(funcsReply(msg, ['real']))
+                }
+            })
+            let errs = []
+            let pm = new Client({
+                url: f.url,
+                token: 'u',
+                error: function(err) {
+                    errs.push(err)
+                },
+            })
+            await waitUntil(function() {
+                return hold !== null
+            }, 'getFuncs asked')
+            assert.strictEqual(await stillPending(pm, 100), true)
+            hold()
+            let st = await settle(pm, 3000)
+            assert.strictEqual(st.state, 'resolved')
+            assert.deepStrictEqual(Object.keys(st.value), ['real'])
+            assert.deepStrictEqual(errs, [])
         })
 
         it('funcs之成員非非空字串者(數字、null、物件、陣列、空字串)略過, 其餘照綁', async function() {
@@ -1388,20 +1460,221 @@ describe('api-client', function() {
             assert.strictEqual(typeof wo.grp.x, 'function')
         })
 
-        it('funcs含相互衝突之路徑(a[0]之後a.length會使陣列長度設定拋錯): 略過無法綁定者, 其餘照綁, 主Promise落定, 不使行程出現未捕捉例外', async function() {
-            let f = await serve({}, function(wsc, msg) {
-                wsc.send(funcsReply(msg, ['a[0]', 'a.length', 'ok']))
-            })
-            let { wo } = await connect(f.url)
-            assert.strictEqual(typeof wo.ok, 'function')
-            assert.ok(Array.isArray(wo.a), 'the first path is bound as an array element')
-            assert.strictEqual(typeof wo.a[0], 'function')
-        })
-
         it('funcs為空陣列: 綁定為空物件並落定', async function() {
             let f = await serve({}, [])
             let { wo } = await connect(f.url)
             assert.deepStrictEqual(Object.keys(wo), [])
+        })
+
+        it('名單含互相衝突之名稱(user.name、user.group、user、ok): 上層與其下層皆可呼叫, 函數本身已有之屬性(name)不被覆蓋, opt.error 0次; 首次與重連後皆同', async function() {
+            let table = {}
+            for (let name of ['user.name', 'user.group', 'user', 'ok']) {
+                table[name] = function(wsc, msg) {
+                    reply(wsc, msg, { output: msg.func })
+                }
+            }
+            let f = await serve(table)
+            let { wo, rec } = await connect(f.url)
+            for (let round of ['first', 'reconnected']) {
+                assert.strictEqual(await wo.user(null), 'user', round)
+                assert.strictEqual(await wo.user.group(null), 'user.group', round)
+                assert.strictEqual(typeof wo.user.name, 'string', round)
+                assert.strictEqual(await wo.ok(null), 'ok', round)
+                if (round === 'first') {
+                    f.terminateAll()
+                    await waitUntil(function() {
+                        return f.callsOf('getFuncs').length >= 2 && rec.open.length >= 2
+                    }, 'getFuncs again', 8000)
+                    await wo.ok(null) //同一連線依序回覆: 此呼叫完成時, 重連後之名單已收到並綁定
+                }
+            }
+            assert.deepStrictEqual(rec.error, [])
+        })
+
+        //permute, 全部排列
+        function permute(list) {
+            if (list.length <= 1) {
+                return [list]
+            }
+            return list.flatMap((v, i) => permute([...list.slice(0, i), ...list.slice(i + 1)]).map((r) => [v, ...r]))
+        }
+
+        //以替身下層逐一給定名單, 不占用埠(名單經JSON往返, 同實際傳輸)
+        describe('名單之名稱以路徑解讀, 結果與次序無關', function() {
+            let mirror = null
+
+            before(async function() {
+                mirror = await makeMirror('c4-names')
+            })
+
+            after(function() {
+                mirror.remove()
+            })
+
+            //名單, 與每個名稱所在處被呼叫時實際執行之伺服端函數(null為該處沒有本套件所綁之函數)
+            let nameRows = [
+                ['上層名稱與其各下層', ['user', 'user.group', 'user.group.list', 'ok'], ['user', 'user.group', 'user.group.list', 'ok']],
+                ['函數本身已有之屬性與其下層', ['user', 'user.name', 'user.name.x', 'user.group'], ['user', null, null, 'user.group']],
+                ['下層為數字與文字', ['v.0', 'v.b', 'v.10'], ['v.0', 'v.b', 'v.10']],
+                ['下層為數字與length', ['a.0', 'a.length', 'ok'], ['a.0', 'a.length', 'ok']],
+                ['下層為數字之兩種寫法', ['a.2', 'a[0]', 'ok'], ['a.2', 'a[0]', 'ok']],
+                ['同一處之多種寫法: 取最短者', ['a.b', 'a["b"]', 'a[\'b\']', 'ok'], ['a.b', 'a.b', 'a.b', 'ok']],
+                ['同一處之多種寫法: 短者之字序在後, 與同長者', ['["b"]', 'b', 'a["b"]', 'a[\'b\']'], ['b', 'b', 'a["b"]', 'a["b"]']],
+                ['上層名稱以括號書寫而長於其下層', ['["user"]', 'user.x', 'user.group'], ['["user"]', 'user.x', 'user.group']],
+                ['函數或物件只由繼承而來之名稱', ['user', 'user.call', 'toString', 'ok'], ['user', 'user.call', 'toString', 'ok']],
+                ['函數繼承而來且不可指派之名稱', ['user', 'user.caller', 'user.arguments', 'ok'], ['user', 'user.caller', 'user.arguments', 'ok']],
+                ['任一段為constructor、prototype、__proto__者不提供', ['constructor', 'a.__proto__', 'user', 'user.prototype'], [null, null, 'user', null]],
+                ['then不提供, then.x與a.then照常', ['then', 'then.x', 'a.then', 'ok'], [null, 'then.x', 'a.then', 'ok']],
+                ['then之其他寫法亦不提供', ['["then"]', '[then]', 'then.x', 'ok'], [null, null, 'then.x', 'ok']],
+                ['只有then', ['then'], [null]],
+                ['一段之內含點號者, 與同形之兩段名稱為不同處', ['x.y', '["x.y"].z', 'ok'], ['x.y', '["x.y"].z', 'ok']],
+            ]
+            for (let [title, names, runs] of nameRows) {
+                it(`同一名單之任意排列, 綁定結果相同(${title}): 略過者不影響其餘, opt.error 0次, 未呼叫者不執行`, async function() {
+                    let shapes = new Set()
+                    for (let list of permute(names)) {
+                        let hint = JSON.stringify(list)
+                        await bindNames(mirror.Client, list, async function({ wo, called, errs }) {
+                            await yieldLoop()
+                            assert.deepStrictEqual(called, [], hint)
+                            assert.deepStrictEqual(await runNames(wo, names), runs, hint)
+                            assert.deepStrictEqual(errs, [], hint)
+                            shapes.add(inspect(wo, { depth: null }))
+                        })
+                    }
+                    assert.strictEqual(shapes.size, 1, [...shapes].join('\n')) //整個操作物件之形狀亦相同
+                })
+            }
+
+            it('各層皆為一般物件(下層為數字者亦同)', async function() {
+                await bindNames(mirror.Client, ['a.0', 'b.c.1'], async function({ wo }) {
+                    assert.deepStrictEqual([wo, wo.a, wo.b, wo.b.c].map((v) => Object.getPrototypeOf(v) === Object.prototype), [true, true, true, true])
+                })
+            })
+
+            it('操作物件只有名單所列之各處, 函數之上不多出其他屬性', async function() {
+                let pathsOf = (o) => Object.keys(o).flatMap((k) => [k, ...pathsOf(o[k]).map((v) => `${k}.${v}`)])
+                await bindNames(mirror.Client, ['user', 'user.group', 'a.0', 'ok'], async function({ wo }) {
+                    assert.deepStrictEqual(pathsOf(wo).sort(), ['a', 'a.0', 'ok', 'user', 'user.group'])
+                })
+            })
+
+            it('各處皆為一般屬性: 使用者可改寫(如包裝函數)與刪除, 不拋錯', async function() {
+                await bindNames(mirror.Client, ['user', 'user.group', 'a.0'], async function({ wo }) {
+                    let mine = function() {}
+                    for (let [o, key] of [[wo.user, 'group'], [wo.a, '0'], [wo, 'user'], [wo, 'a']]) {
+                        o[key] = mine
+                        assert.strictEqual(o[key], mine, key)
+                        delete o[key]
+                        assert.strictEqual(Object.hasOwn(o, key), false, key)
+                    }
+                })
+            })
+
+            it('名單內不是非空字串之元素、過長而無法解讀為路徑之名稱: 略過, 其餘照綁, opt.error 0次', async function() {
+
+                //long, 使toPath拋錯之名稱, 所需長度取決於執行環境, 故以實測取得
+                let n = 1024
+                while (!isError(attempt(toPath, `["${'a'.repeat(n)}`))) {
+                    n *= 2
+                }
+
+                for (let names of [[1, null, '', true, {}, ['x'], ['ok2'], 'ok'], [`["${'a'.repeat(n)}`, 'ok']]) {
+                    await bindNames(mirror.Client, names, async function({ wo, errs }) {
+                        assert.deepStrictEqual(Object.keys(wo), ['ok'])
+                        assert.strictEqual(await wo.ok(null), 'ok')
+                        assert.deepStrictEqual(errs, [])
+                    })
+                }
+            })
+        })
+
+        it('名稱含不可用之一段者整個略過, 不留下空的上層; 函數本身屬性之下層略過者亦同: 以三段以內之全部組合驗證', async function() {
+            let segs = ['a', 'name', 'length', 'call', 'then', 'constructor', 'prototype', '__proto__']
+            let bad = segs.slice(5)
+            let paths = segs.flatMap((a) => [[a], ...segs.flatMap((b) => [[a, b], ...segs.map((c) => [a, b, c])])])
+
+            //各組合各置於不同之起首名稱之下, 互不相干: s者只有該名稱, r者起首名稱本身亦為函數
+            let names = paths.flatMap((p, i) => [`s${i}.${p.join('.')}`, `r${i}`, `r${i}.${p.join('.')}`])
+            let mirror = await makeMirror('c4-names')
+            try {
+                await bindNames(mirror.Client, names, async function({ wo, errs }) {
+                    assert.deepStrictEqual(errs, [])
+
+                    //leaves, 操作物件內全部函數所在之處; 遇空物件即列出
+                    let empties = []
+                    let leaves = (o, at) => Object.keys(o).flatMap(function(k) {
+                        let v = o[k]
+                        let here = [...at, k]
+                        let subs = leaves(v, here)
+                        if (typeof v === 'function') {
+                            return [here.join('.'), ...subs]
+                        }
+                        if (subs.length === 0) {
+                            empties.push(here.join('.'))
+                        }
+                        return subs
+                    })
+                    let got = leaves(wo, []).sort()
+                    assert.deepStrictEqual(empties, [])
+                    let want = paths.flatMap(function(p, i) {
+                        let ok = !p.some((k) => bad.includes(k))
+                        let own = ['name', 'length'].includes(p[0]) //起首名稱為函數者, 此二者為其自有之屬性
+                        return [`r${i}`, ...(ok ? [`s${i}.${p.join('.')}`] : []), ...(ok && !own ? [`r${i}.${p.join('.')}`] : [])]
+                    }).sort()
+                    assert.deepStrictEqual(got, want)
+                    assert.deepStrictEqual([paths.length, want.length], [584, 584 + 155 + 93])
+                })
+            }
+            finally {
+                mirror.remove()
+            }
+        })
+
+        it('名單內之字串包裝物件略過, 不綁定亦不影響其餘', async function() {
+
+            //名單經JSON傳輸, 只有字串, 故於解析時把一個名稱換成包裝物件
+            let orig = JSON.parse
+            let n = 0
+            let f = await serve({}, ['ok', '@boxed'])
+            JSON.parse = function(text) {
+                return orig(text, function(k, v) {
+                    if (v !== '@boxed') {
+                        return v
+                    }
+                    n++
+                    return new String('boxed') // eslint-disable-line no-new-wrappers
+                })
+            }
+            try {
+                let { wo, rec } = await connect(f.url)
+                assert.strictEqual(n > 0, true)
+                assert.deepStrictEqual(Object.keys(wo), ['ok'])
+                assert.deepStrictEqual(rec.error, [])
+            }
+            finally {
+                JSON.parse = orig
+            }
+        })
+
+        it('綁定名單前後, 內建物件之自有鍵皆不變(中間段為函數或物件所繼承之成員者, 上層先與下層先各一次)', async function() {
+            let rows = [
+                [['user', 'user.call.x'], ['user', 'user.call.x']],
+                [['user', 'user.call', 'user.call.bind.x'], ['user', 'user.call', 'user.call.bind.x']],
+                [['user', 'user.caller.x'], ['user', 'user.caller.x']],
+                [['toString', 'toString.call'], ['toString', 'toString.call']],
+                [['ok', 'valueOf.a.b'], ['ok', 'valueOf.a.b']],
+                [['a.0', 'a.push.x'], ['a.0', 'a.push.x']],
+                [['user', 'user.prototype.x', 'user.constructor.x', '__proto__.x', 'a.__proto__.x', 'constructor.prototype.x'], ['user', null, null, null, null, null]],
+            ]
+            let all = rows.flatMap(([names, runs]) => [{ names, runs }, { names: names.slice().reverse(), runs: runs.slice().reverse() }])
+            let r = await bindInChild(all.map((v) => v.names))
+
+            //比對本身看得到各種改動且可還原
+            assert.deepStrictEqual(r.probe.seen.slice().sort(), ['Array.prototype.push.k1 added', 'Function.prototype.bind changed', 'Object.prototype.toString.Symbol(k2) added'])
+            assert.deepStrictEqual(r.probe.left, [])
+
+            assert.deepStrictEqual(r.rows, all.map((v) => ({ ...v, changed: [] })))
         })
 
         it('funcs含__proto__與constructor路徑: 不汙染Object.prototype', async function() {
@@ -1432,6 +1705,7 @@ describe('api-client', function() {
             assert.strictEqual(rec[0].code, 'W_COMOR_REMOTE_ERROR')
             assert.strictEqual(rec[0].message, 'list failed')
             assert.strictEqual(await stillPending(pm, 200), true)
+            assert.strictEqual(rec.length, 1, '每條連線恰通知一次')
         })
     })
 
@@ -1494,6 +1768,19 @@ describe('api-client', function() {
             assert.strictEqual(typeof u.wo.grp.add, 'function')
             assert.strictEqual(await u.wo.adm(null), 'ADMIN-RAN')
             assert.strictEqual(await u.wo.grp.add({ a: 2, b: 5 }), 7)
+        })
+
+        //沒有IPv6迴路者以固定理由略過(理由列於案名)
+        let ipv6 = Object.values(os.networkInterfaces()).flat().some((v) => v.address === '::1')
+        let itIpv6 = ipv6 ? it : it.skip
+        itIpv6(`主機為IPv6之網址(ws://[::1]:埠): 連上只綁::1之伺服器, 可呼叫, authenticate收到之token為原值${ipv6 ? '' : '[略過: 本機沒有IPv6迴路(::1)]'}`, async function() {
+            let srv = await boot({ opt: { port: 0, host: '::1' } }, { real: true })
+            assert.strictEqual(srv.of('listening')[0].address, '::1')
+            let { wo, rec } = await connect(`ws://[::1]:${srv.port}`, { token: 'usr' })
+            assert.strictEqual(await wo.adm(null), 'ADMIN-RAN')
+            await srv.sync()
+            assert.deepStrictEqual([...new Set(srv.of('auth').map((e) => e.token))], ['usr'])
+            assert.deepStrictEqual(rec.error, [])
         })
 
         let falsy = [['zero', 0], ['no', false], ['empty', ''], ['nul', null], ['undef', undefined]]
@@ -1655,7 +1942,7 @@ describe('api-client', function() {
 
         //url含路徑與既有查詢(含舊token參數): 伺服器以getTokenFromUrl取得之token(經authenticate觀察)於握手與每則訊息皆為原值, 與url不含路徑者相同
         let tokensPath = ['a b', 'a+b', 'a&b', '#', '%', '=', '/', '?', '中文', '😀', 'a=b&c%20+d 中', '日本語=&%+ 😀', '100%', '%41', 'x=1&token=2', ' lead', 'trail ']
-        let suffixes = ['', '/api', '/api?x=1', '/api?x=1&token=old&y=2', '?token=old']
+        let suffixes = ['', '/api', '/api?x=1', '/api?x=1&token=old&y=2', '?token=old', '//api?x=1', '//', '/api#']
         tokensPath.forEach(function(t) {
             it(`token "${t}": url含路徑與既有查詢(${suffixes.map((s) => s === '' ? '無' : s).join(' ')}), 伺服器於握手與每則訊息之authenticate皆收到同一原值`, async function() {
                 let srv = await boot()
@@ -1704,7 +1991,7 @@ describe('api-client', function() {
 
         it('伺服器之authenticate拋錯或reject: 同為握手被拒, 伺服器行程不結束', async function() {
             let srv = await boot()
-            for (let t of ['syncthrow', 'rej', 'rejnull', 'bad', 'nonpm-true']) {
+            for (let t of ['syncthrow', 'rej', 'rejnull', 'bad', 'nonpm-undef']) {
                 let rec = []
                 let pm = new Client({
                     url: `ws://127.0.0.1:${srv.port}`,

@@ -141,17 +141,27 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立WebSocket使用者(Node.js與Browser)端物件</p>
-<p>給定opt於建立時讀取一次且不寫回(opt為一般物件，除token外各鍵無效者取預設)；opt.url與opt.token給了即用於連線握手與每則訊息，兩者一致，未給才取預設。opt.token為安全相關之鍵，給了而無效(非字串、空字串、含孤立代理碼元者)時，建構所回傳之Promise以Error('invalid opt.token: must be a non-empty well-formed string')reject(訊息為固定詞彙不含傳入之值，不另加code)，此時不建立任何連線、不起重連計時器；opt本身非一般物件(陣列、函數、類別實例等)時同樣以Error('invalid opt: must be a readable object')reject。首次建構時下層無法建立連線(opt.url無法解析、含片段、為相對網址或ws與wss以外之協定；此類設定錯誤重試不會自癒)時，同樣以Error('invalid opt.url: can not create a connection')reject(不回顯網址、不另加code)，此時不建立連線、不起重連計時器、不通知reconn；連線被拒、DNS失敗、握手被拒等於連線過程失敗者不在此列，仍每次失敗重連一次。呼叫伺服器端函數之Promise於下列情形reject，錯誤物件之code供程式判斷:
-'W_COMOR_INVALID_INPUT': 輸入無法序列化(如BigInt、循環參照)，或送出時拋錯，不送出；
+<p>給定opt於建立時讀取一次且不寫回；opt.url與opt.token給了即用於連線握手與每則訊息，兩者一致，未給(undefined與null)才取預設，其餘各鍵無效者取預設。下列情形建構所回傳之Promise以Error reject(訊息為固定詞彙不含傳入之值，不另加code)，此時不讀其餘之鍵、不建立任何連線、不起重連計時器、不呼叫任何回呼；opt.debug與opt.funLog為診斷設定，先於兩者讀取(debug為true時並先就未宣告之鍵輸出警告)，不在此限:
+'invalid opt: must be a readable object': opt本身非一般物件(陣列、函數、類別實例等)；
+'invalid opt.token: must be a non-empty well-formed string': opt.token給了而無效(非字串、空字串、含孤立代理碼元者)；
+'invalid opt.url: must be a non-empty string': opt.url給了而無效(非字串、空字串)；
+'invalid opt.url: can not create a connection': opt.url無法使用(無法解析、去頭尾空白後仍含空白或控制字元、為相對網址、ws與wss以外之協定、協定後之斜線不是兩個、主機不是一個可用之名稱或位址、埠為0；見opt.url之說明)，或首次建構時下層無法建立連線(如opt.url含片段)；此類設定錯誤重試不會自癒。
+連線被拒、DNS失敗、握手被拒等於連線過程失敗者不在此列，仍每次失敗重連一次，每次通知opt.error一次。</p>
+<p>呼叫伺服器端函數之Promise於下列情形reject，錯誤物件之code供程式判斷:
+'W_COMOR_INVALID_INPUT': 不送出。輸入無法傳輸，訊息為'can not serialize input': 無法序列化(如BigInt、循環參照)，或序列化後消失(函數、Symbol、toJSON回傳undefined者；undefined與未給者以null送出，不在此列)；或送出時拋錯，訊息為'can not send: &lt;函數名稱&gt;'；
 'W_COMOR_DISCONNECTED': 已送出而等待回覆時連線中斷或送出失敗；或呼叫當下尚未連線(含中斷後重連期間，不排隊、不於重連後重送)；
-'W_COMOR_REMOTE_ERROR': 伺服器端函數reject或拋錯，錯誤訊息為伺服器端回傳之err，伺服器端之錯誤名稱與code分別為remoteName與remoteCode。
-伺服器端之回覆只要帶該次呼叫之_id即落定，output為0、false、''、null者原樣resolve，無output者(函數回傳undefined)resolve為undefined。連線中斷後每隔1秒自動重連。</p></li></ul></dd>
+'W_COMOR_REMOTE_ERROR': 伺服器端之函數沒有正常完成，錯誤訊息為伺服器端回傳之err(取不到文字者為'unknown error')：驗證不通過('can not authenticate token')、找不到函數或該token不可用('can not find function')、取得函數名單失敗('can not filter functions')、回傳值無法傳輸('can not serialize output')，以及函數自身拋錯或reject(其訊息，錯誤名稱與code分別為remoteName與remoteCode，有才有)；
+'W_COMOR_CLOSED': 已呼叫close，含關閉時正在等待回覆者，以及於輸入序列化時由其toJSON或存取器呼叫close者。
+是否失敗只看回覆之reject旗標，函數正常回傳之{ err: … }照常resolve。伺服器端之回覆只要帶該次呼叫之_id即落定，output為0、false、''、null者原樣resolve，無output者(函數回傳undefined)resolve為undefined。連線中斷後每隔1秒自動重連，直到呼叫close。</p>
+<p>每次連線後以函數名稱getFuncs向伺服器端取得函數名單，只採該次呼叫之回覆，其output須為{ sys: 'sys', funcs: 陣列 }(自寫伺服器端者亦須如此)。取得失敗(驗證不通過、伺服器端過濾失敗、回覆不是名單)時，每條連線通知opt.error一次，建構所回傳之Promise不落定；連線仍在時不自行重新要求，待該連線中斷而重連後才再取一次。</p>
+<p>opt.open、opt.close、opt.error、opt.reconn拋錯者，其例外於下一輪事件迴圈原樣拋出(Node.js預設結束行程，瀏覽器為頁面未捕捉之錯誤)，不影響重連、取得函數名單與各呼叫之落定。</p>
+<p>函數名單內不是非空字串者略過。名稱以路徑解讀(同lodash之toPath)，各層皆為一般物件('a.0'之a亦同，不是陣列)，'a.b'與'a[&quot;b&quot;]'等同指一處者只提供其一；一個名稱可為另一名稱之前段(如user與user.group)，兩者皆可呼叫，結果與名單之次序無關。下列名稱略過而不提供，其餘照常可用，皆不通知opt.error：下層名稱與函數本身之屬性同名者(如有user時之user.name、user.length)，任一段為__proto__、constructor或prototype者(整個略過，不留下空的上層)，以及路徑只有then一段者(操作物件由Promise交出，含名為then之函數者會被當成Promise；'then.x'與'a.then'照常)。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WComorWebsocketClient.mjs.html">WComorWebsocketClient.mjs</a>, <a href="WComorWebsocketClient.mjs.html#line133">line 133</a>
+        <a href="WComorWebsocketClient.mjs.html">WComorWebsocketClient.mjs</a>, <a href="WComorWebsocketClient.mjs.html#line270">line 270</a>
     </li></ul></dd>
     
 
@@ -203,7 +213,7 @@
 //opt
 let opt = {
     url: 'ws://localhost:8080',
-    token: '*',
+    token: 'token-of-user',
     open: function() {
         console.log('client nodejs: open')
     },
@@ -218,8 +228,9 @@ let opt = {
     },
 }
 
-//WComorWebsocketClient
-new WComorWebsocketClient(opt)
+//WComorWebsocketClient, 保留所回傳之Promise以便日後呼叫pm.close()停止重連並關閉連線
+let pm = new WComorWebsocketClient(opt)
+pm
     .then(function(wo) {
         console.log('client: funcs: ', wo)
 
@@ -376,7 +387,7 @@ new WComorWebsocketClient(opt)
                 </td>
             
 
-            <td class="description last"><p>輸入WebSocket伺服器ws網址，須為非空字串(無效取預設)，可含路徑與既有查詢(既有之token參數會被下層w-websocket-client取代)，不得含片段(#之後有內容者，如#frag)，亦須為ws或wss之絕對網址；下層無法以此建立連線者，建構所回傳之Promise以固定訊息reject，不重連，預設為'ws://localhost:8080'</p></td>
+            <td class="description last"><p>輸入WebSocket伺服器ws網址，須為非空字串，未給(undefined、null)取預設，給了而無效則建構所回傳之Promise reject(不改連預設網址)，須為以ws://或wss://起首(不分大小寫，斜線恰為兩個)之絕對網址，主機須為一個名稱或位址：解析後(其他語文之名稱轉為xn--形式)只含英數、-、_、.，或為方括號內之IPv6位址(如'ws://[::1]:8080')，總長不逾253、各段不逾63，故範本字串忘了代入(如'ws://${host}:8080')、以逗號列多個主機者皆不可；埠不可為0；可含路徑與既有查詢(既有之token參數會被下層w-websocket-client取代)，不得含片段(#之後有內容者，如#frag；只有尾端一個#者視為沒有片段)；去頭尾空白後任何一處不可含空白或控制字元，須以百分比編碼。不符者或下層無法以此建立連線者，建構所回傳之Promise以固定訊息reject，不重連，預設為'ws://localhost:8080'</p></td>
         </tr>
 
     
@@ -439,6 +450,8 @@ new WComorWebsocketClient(opt)
             
                 <td class="attributes">
                 
+                    &lt;optional><br>
+                
 
                 
 
@@ -474,6 +487,8 @@ new WComorWebsocketClient(opt)
 
             
                 <td class="attributes">
+                
+                    &lt;optional><br>
                 
 
                 
@@ -511,6 +526,8 @@ new WComorWebsocketClient(opt)
             
                 <td class="attributes">
                 
+                    &lt;optional><br>
+                
 
                 
 
@@ -546,6 +563,8 @@ new WComorWebsocketClient(opt)
 
             
                 <td class="attributes">
+                
+                    &lt;optional><br>
                 
 
                 
@@ -600,7 +619,7 @@ new WComorWebsocketClient(opt)
                 </td>
             
 
-            <td class="description last"><p>輸入是否於opt出現非預期輸入時輸出警告，須恰為true才生效，預設false</p></td>
+            <td class="description last"><p>輸入是否於opt出現非預期輸入(含未宣告之鍵)時輸出警告，debug、funLog兩鍵本身無效者除外(取預設而不警告)，須恰為true才生效，預設false</p></td>
         </tr>
 
     
@@ -671,7 +690,7 @@ new WComorWebsocketClient(opt)
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果；opt.token、opt無效或首次建構時網址無法建立連線時以Error reject(見上)</p>
+    <p>回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果；opt、opt.token、opt.url無效或首次建構時網址無法建立連線時以Error reject(見上)。所回傳之Promise帶有close函數：無輸入，回傳Promise(只會resolve)，重複呼叫(含於回呼內與關閉途中呼叫者)回同一個Promise；呼叫後停止重連並關閉連線，至多等2秒，仍未關閉者於Node.js強制中斷；瀏覽器不能強制中斷，2秒後逕行resolve，連線由瀏覽器自行結束；不再通知任何回呼，尚未落定之建構Promise維持不落定。.then()所回傳之新Promise不帶close，須保留原Promise</p>
 </div>
 
 
@@ -698,7 +717,7 @@ new WComorWebsocketClient(opt)
 
     
 
-    <h4 class="name" id="WComorWebsocketServer"><span class="type-signature"></span>WComorWebsocketServer<span class="signature">(opt<span class="signature-attributes">opt</span>)</span><span class="type-signature"></span></h4>
+    <h4 class="name" id="WComorWebsocketServer"><span class="type-signature"></span>WComorWebsocketServer<span class="signature">(opt<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
 
     
 
@@ -709,17 +728,24 @@ new WComorWebsocketClient(opt)
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立WebSocket伺服器</p>
-<p>給定opt於建立時讀取一次且不寫回；未給(undefined與null)取各鍵預設，給了而非一般物件者拋錯。各鍵之處置: port、authenticate、filterFuncs給了而無效者拋錯(不取預設，避免靜默放行或改綁他埠)，其餘各鍵無效者取預設</p>
-<p>使用者端傳來之訊息須為JSON物件，非物件者(如null、數字、字串、陣列)與無法解析者不處理；不合規之框、超過接收上限之訊息，僅該連線被關閉，伺服器與其他連線不受影響。函數名稱須為字串且同時為opt.funcs自有之函數與該token可用者；函數reject或拋錯時，以wsemi cvErr之結果{ err, name?, code? }與reject旗標回覆，使用者端之該次呼叫以該錯誤reject：err恆為非空字串(取不到訊息者為'unknown error'，函數值為'[Function]'而不輸出原始碼)，name與code只在被拒絕之值為錯誤(含他realm者)且有效時才有。函數回傳值無法傳輸(BigInt、循環參照、toJSON拋錯、函數、Symbol、toJSON回傳undefined者)時以{ err: 'can not serialize output' }與reject旗標回覆；回傳undefined者回覆不含output，使用者端以undefined落定。回覆之reject旗標只由本服務設定，不沿用請求所帶者</p>
+<p>回傳Promise，開始監聽後resolve為{ port, close }；opt無效與啟動失敗(埠被占用、位址不可用等)皆以reject回應(不同步拋錯)，使用方須await或.catch，未接住者會成為未處理之rejection而使行程結束</p>
+<p>給定opt於建立時讀取一次且不寫回；未給(undefined與null)取各鍵預設，給了而非一般物件者拒絕。各鍵之處置: port、host、authenticate、filterFuncs給了而無效者拒絕啟動(不取預設，避免靜默放行、改綁他埠或監聽全部介面)，funcs無法讀取者亦拒絕，其餘各鍵無效者取預設</p>
+<p>使用者端傳來之訊息須為JSON物件，非物件者(如null、數字、字串、陣列)與無法解析者不處理；不合規之框、超過接收上限之訊息，僅該連線被關閉，伺服器與其他連線不受影響。非升級之HTTP請求回426並隨即關閉該連線，不收其本體(本體未送完者可能得到連線重設而收不到426)；CONNECT除外，Node.js於沒有connect監聽時直接關閉連線。每次請求之順序為：驗證、取得該token可用之函數名單、判定函數名稱、執行。函數名稱須為字串且同時為opt.funcs自有之函數與該token可用者；函數reject或拋錯時，以wsemi cvErr之結果{ err, name?, code? }回覆：err恆為非空字串(取不到訊息者為'unknown error'，函數值為'[Function]'而不輸出原始碼)，name與code只在被拒絕之值為錯誤(含他realm者)且有效時才有</p>
+<p>回覆只含_id、output與reject，不含請求之token、func、input與其他鍵。凡函數沒有正常完成者，回覆一律帶reject旗標，使用者端之該次呼叫以該錯誤reject；伺服器自身產生之錯誤訊息只有下列四則固定詞彙，不含使用者端傳入之token與函數名稱，亦不含原生錯誤訊息：
+'can not authenticate token': 驗證不通過；
+'can not find function': 找不到函數，或該token不可用；
+'can not filter functions': 取得該token可用之函數名單失敗(opt.filterFuncs拋錯、reject、逾時或回傳非陣列)；
+'can not serialize output': 函數回傳值無法序列化(BigInt、循環參照、toJSON拋錯)，或經序列化後消失(函數、Symbol、toJSON回傳undefined者)。
+函數回傳undefined者回覆不含output，使用者端以undefined落定；函數正常回傳之{ err: … }屬結果，不帶reject旗標</p>
 <p>函數拒絕之值經cvErr遮蔽憑證(如網址之帳密、password=與token=後之值)且不附stack後才回覆，其餘訊息原樣轉出，函數自身之訊息由函數作者負責</p>
-<p>伺服器端回覆之驗證失敗、找不到函數與輸出無法序列化之錯誤訊息為固定詞彙('can not authenticate token'、'can not find function'、'can not serialize output')，不含使用者端傳入之token與函數名稱，亦不含原生錯誤訊息</p>
-<p>執行期失敗之回報：伺服器啟動失敗(埠被占用等)，以及opt.onClientChange拋錯或回傳之Promise被拒絕時，皆不拋出(不成為unhandled rejection、不使行程結束，亦不影響連線與請求)，改交opt.funLog(msg, { fn, reason })回報，未給函數則用console.warn；reason為'start'(啟動失敗)或'onClientChange'；msg為固定詞彙加錯誤之安全摘要，如'[w-comor-websocket WComorWebsocketServer] server start failed (Error EADDRINUSE)'，只含錯誤類別與代碼，不含錯誤訊息、stack與請求內容；啟動失敗後該伺服器不會服務，須由使用端依回報處理。建構時之同步錯誤(opt無效)仍以拋錯回應</p></li></ul></dd>
+<p>執行期失敗之回報：皆不拋出(不成為unhandled rejection、不使行程結束，亦不影響其他連線與請求)，改交opt.funLog(msg, { fn, reason, errType, errCode? }, err)回報，未給函數則用console.warn(msg, { fn, reason, errType, errCode? })。msg為固定詞彙，如'[w-comor-websocket WComorWebsocketServer] authenticate (timeout) failed'；第1、2引數只含錯誤之類別與代碼，不含錯誤訊息、stack與請求內容；第3引數err為遮蔽憑證後之錯誤，含錯誤訊息文字。reason為'authenticate'、'filterFuncs'、'onClientChange'、'send'(回覆送出失敗)、'server'(啟動後伺服器自身之錯誤)、'execFunction'(處理請求時未料之錯誤)</p>
+<p>啟動時之提示：未給opt.authenticate者照舊放行(reason為'noAuthenticate')，opt.funcs含保留名稱getFuncs者略過該函數(reason為'reservedName')，兩者皆於開始監聽前固定提示一次，不受opt.debug影響</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WComorWebsocketServer.mjs.html">WComorWebsocketServer.mjs</a>, <a href="WComorWebsocketServer.mjs.html#line109">line 109</a>
+        <a href="WComorWebsocketServer.mjs.html">WComorWebsocketServer.mjs</a>, <a href="WComorWebsocketServer.mjs.html#line139">line 139</a>
     </li></ul></dd>
     
 
@@ -774,22 +800,17 @@ function random(min, max) {
 
 let opt = {
     port: 8080,
-    authenticate: function(token) {
-        //使用token驗證使用者身份
-        return new Promise(function(resolve, reject) {
-            setTimeout(function() {
-                resolve(true)
-            }, 1000)
-        })
+    authenticate: async (token) => {
+        //恰為true才通過，其餘一律拒絕
+        return ['token-of-user', 'token-of-admin'].includes(token)
     },
-    filterFuncs: function(token, funcs) {
-        //使用token驗證使用者身份與過濾可用funcs
-        return new Promise(function(resolve, reject) {
-            funcs = funcs.filter(function(v) {
-                return v.indexOf('Hide') &lt; 0
-            })
-            resolve(funcs)
-        })
+    filterFuncs: async (token, funcs) => {
+        //逐一列出各使用者可呼叫之函數，未列者(含日後新增之函數)不開放
+        let allow = ['group.plus', 'group.div', 'add', 'minu']
+        if (token === 'token-of-admin') {
+            allow = [...allow, 'reset']
+        }
+        return funcs.filter((v) => allow.includes(v))
     },
     onClientChange: function(clients, opt) {
         console.log(`Server[port:${opt.port}] now clients: ${clients.length}`)
@@ -816,7 +837,7 @@ let opt = {
                 }, random(100, 3000))
             })
         },
-        'addHide': function({ p1, p2 }) {
+        'reset': function({ p1, p2 }) {
             return new Promise(function(resolve, reject) {
                 setTimeout(function() {
                     resolve(p1 + p2)
@@ -833,7 +854,14 @@ let opt = {
     },
 }
 
-new WComorWebsocketServer(opt)</code></pre>
+new WComorWebsocketServer(opt)
+    .then(function(srv) {
+        console.log('listening on', srv.port)
+        //srv.close()可關閉伺服器
+    })
+    .catch(function(err) {
+        console.log(err)
+    })</code></pre>
 
 
 
@@ -900,7 +928,7 @@ new WComorWebsocketServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入設定參數物件，未給(undefined與null)取各鍵預設，給了而非一般物件(陣列、函數、類別實例等)或無法讀取者於建構時拋錯invalid opt: must be a readable object</p>
+            <td class="description last"><p>輸入設定參數物件，未給(undefined與null)取各鍵預設，給了而非一般物件(陣列、函數、類別實例等)或無法讀取者拒絕invalid opt: must be a readable object</p>
                 <h6>Properties</h6>
                 
 
@@ -963,7 +991,45 @@ new WComorWebsocketServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入WebSocket伺服器所在port，須為1~65535之整數(字串型整數亦可)，未給取8080，給了而無效者(如0、70000、Infinity、'0x10'、1.5)拋錯而不取預設；不寫回opt</p></td>
+            <td class="description last"><p>輸入WebSocket伺服器所在port，須為0~65535之整數(字串型整數亦可)，0為由作業系統配一個空閒埠(實際埠取自回傳之port)，未給取8080，給了而無效者(如-1、70000、Infinity、'0x10'、1.5)拒絕invalid opt.port: must be an integer from 0 to 65535而不取預設；不寫回opt</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>host</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入監聽位址(主機名稱或IP)，須為非空字串，未給(undefined與null)則監聽全部網路介面，只供本機使用者應給'127.0.0.1'，給了而無效者拒絕invalid opt.host: must be a non-empty string，不改為監聽全部介面</p></td>
         </tr>
 
     
@@ -1001,7 +1067,7 @@ new WComorWebsocketServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入使用者身份認證函數，供伺服器端驗證之用，函數會傳入使用者端連線之token參數(握手時為網址參數經decodeURIComponent解碼者，每則訊息為其帶之token)，回傳為Promise，resolve(true)為驗證通過，resolve(false)為驗證不通過；reject、拋錯與回傳非Promise者皆視為驗證不通過；未給(undefined與null)則不驗證(全部通過)，給了而非函數者於建構時拋錯invalid opt.authenticate: must be a function(訊息固定、不含傳入之值，不改為不驗證)</p></td>
+            <td class="description last"><p>輸入使用者身份認證函數，傳入使用者端連線之token參數(握手時為網址參數經解碼者，每則訊息為其帶之token)，等候後恰為true才通過，直接回傳與Promise相同；其他任何值(如1、'true'、使用者物件)、拋錯、reject與逾時一律不通過。要表達不通過請回false，拋錯與reject代表檢查本身失敗，與回傳非布林值者皆會留一筆紀錄。未給(undefined與null)則不驗證(全部通過)並於啟動時提示，給了而非函數者拒絕invalid opt.authenticate: must be a function(不改為不驗證)</p></td>
         </tr>
 
     
@@ -1039,7 +1105,47 @@ new WComorWebsocketServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入依token過濾可用函數名稱之函數，傳入(token, funcs)，funcs為全部函數名稱之複本，回傳為Promise，resolve為該token可用之函數名稱陣列；每次呼叫皆依該呼叫之token計算，過濾結果只對該token有效，且呼叫函數時亦以該結果驗證；reject、拋錯或回傳非陣列時，該次呼叫以錯誤回覆；未給(undefined與null)則全部函數皆可用，給了而非函數者於建構時拋錯invalid opt.filterFuncs: must be a function(訊息固定、不含傳入之值，不改為全部可用)</p></td>
+            <td class="description last"><p>輸入依token過濾可用函數名稱之函數，傳入(token, funcs)，funcs為全部函數名稱之複本，回傳(或以Promise resolve)該token可用之函數名稱陣列；宜逐一列出可用之名稱，日後新增之函數未列入前即不開放。每次呼叫皆依該呼叫之token計算，過濾結果只對該token有效，且呼叫函數時亦以該結果驗證；拋錯、reject、逾時或回傳非陣列時，該次呼叫以'can not filter functions'拒絕，原因只留於伺服器端。它限制的是能呼叫哪些函數，不是能動哪些資料。未給(undefined與null)則全部函數開放給任何通過驗證者，給了而非函數者拒絕invalid opt.filterFuncs: must be a function(不改為全部可用)</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>checkTimeoutMs</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Integer</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>10000</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入opt.authenticate與opt.filterFuncs每次執行之時限(毫秒，各別計時)，須為1~2147483647之整數(字串型整數亦可)，未給或給了而無效者取預設10000，逾時視為該次檢查失敗。同步函數執行中無法中斷，時限對其無效；逾時之非同步函數仍在背景跑完，其結果捨棄。opt.funcs之函數不設時限</p></td>
         </tr>
 
     
@@ -1079,7 +1185,7 @@ new WComorWebsocketServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入伺服器端供使用者端呼叫之函數物件，各key為函數名稱(只取自有之key)，對應value為函數本體(非函數者略過)。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，預設{}</p></td>
+            <td class="description last"><p>輸入伺服器端供使用者端呼叫之函數物件，須為一般物件(含模組命名空間；類別實例、繼承自他物件者等視為未給)，各key為函數名稱(只取自有之key)，對應value為函數本體(非函數者略過)，無法讀取者(讀取opt.funcs或其成員即拋錯、已撤銷之Proxy)拒絕invalid opt.funcs: must be a readable object。名稱getFuncs為保留名稱(使用者端以此取得函數名單)，不列入名單，有此函數者於啟動時提示一次，不受opt.debug影響，其餘函數照常；使用者端另略過之名稱見WComorWebsocketClient。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，預設{}。函數只收到input，不知道呼叫者是誰；input內自報之身分不可當成授權依據</p></td>
         </tr>
 
     
@@ -1117,7 +1223,7 @@ new WComorWebsocketServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入使用者端連線數變更時之回呼函數，傳入(clients, opt)，clients為當下連線之複本陣列，其拋錯或回傳被拒絕之Promise時不影響連線與請求，改交funLog回報(reason為'onClientChange')</p></td>
+            <td class="description last"><p>輸入使用者端連線數變更時之回呼函數，傳入(clients, opt)，clients為當下連線之複本陣列，opt為呼叫端所給之原物件(port給0時opt.port仍為0，實際埠取自回傳之port)，其拋錯或回傳被拒絕之Promise時不影響連線與請求，改交funLog回報(reason為'onClientChange')</p></td>
         </tr>
 
     
@@ -1157,7 +1263,7 @@ new WComorWebsocketServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入單則訊息之接收上限(位元組)，傳給ws之maxPayload，須為正整數，無效取預設104857600(與ws之預設相同)；超過者該連線被關閉(碼1009)</p></td>
+            <td class="description last"><p>輸入單則訊息之接收上限(位元組)，壓縮前與壓縮後之大小皆不得超過，傳給ws之maxPayload，須為1~2147483647之整數(字串型整數亦可)，未給或給了而無效者取預設104857600(與ws之預設相同)；超過者該連線被關閉(碼1009)。對外服務宜依實際需要調小</p></td>
         </tr>
 
     
@@ -1197,7 +1303,7 @@ new WComorWebsocketServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入是否於opt出現非預期輸入時輸出警告，須恰為true才生效，預設false</p></td>
+            <td class="description last"><p>輸入是否於opt出現非預期輸入(含未宣告之鍵)時輸出警告，debug、funLog、logDetail三鍵本身無效者除外(取預設而不警告)，須恰為true才生效，預設false</p></td>
         </tr>
 
     
@@ -1235,7 +1341,47 @@ new WComorWebsocketServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入警告與執行期失敗之輸出函數，格式為(msg, { fn, reason, key })=&gt;{}(執行期失敗之回報無key，見上)，其拋錯與回傳之rejection皆忽略，未給則用console.warn。opt無效之警告須opt.debug為true才輸出，執行期失敗之回報不受opt.debug影響</p></td>
+            <td class="description last"><p>輸入提示、警告與執行期失敗之輸出函數，執行期失敗與提示之格式見上；opt無效鍵之警告為(msg, { fn, reason, key })，兩種格式並存。其拋錯與回傳之rejection皆忽略，未給或非函數則用console.warn。opt無效之警告須opt.debug為true才輸出，其餘不受opt.debug影響</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>logDetail</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入未給opt.funLog時是否改以錯誤本身(遮蔽憑證後，含錯誤訊息)作為console.warn之第2引數，供除錯用，須恰為true才生效，預設false</p></td>
         </tr>
 
     
@@ -1264,6 +1410,29 @@ new WComorWebsocketServer(opt)</code></pre>
 
 
 
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>回傳Promise，開始監聽後resolve為{ port, close }：port為實際監聽之埠；close為關閉伺服器之函數，無輸入，回傳Promise，關閉全部連線、釋放埠且opt.onClientChange皆已呼叫後resolve，重複呼叫(含於opt.onClientChange內呼叫者)回同一個Promise，關閉動作恰一次。關閉時各連線以碼1001關閉，至多等2秒，仍未關閉者強制中斷；尚在驗證之握手直接中斷；尚未落定之opt.authenticate與opt.filterFuncs，其時限計時器不取消，行程至多再存活opt.checkTimeoutMs；執行中之函數不中斷，但結果不再送出；開始關閉時已在等候opt.authenticate或opt.filterFuncs之請求，通過後仍會執行該函數，結果不送出；opt.onClientChange照常隨各連線關閉而呼叫。使用者端會自行重連，直到其close被呼叫</p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">Promise</span>
+
+
+
+    </dd>
+</dl>
+
+    
 
 
 
@@ -1287,7 +1456,7 @@ new WComorWebsocketServer(opt)</code></pre>
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 20:04:21 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 26 2026 16:03:47 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

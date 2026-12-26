@@ -1,11 +1,26 @@
 //api層: 本套件伺服器(於子行程啟動, 只綁127.0.0.1)對遠端輸入之處置; 遠端輸入若使行程結束, 子行程之離開碼與其後另一條連線之呼叫即為證據
 //案名前綴對應規則帳本(sgud/rule/rulebook.md): 〈W1〉遠端輸入不使行程結束 〈W2〉函數結果與失敗之回覆 〈W3〉驗證 〈W4〉函數清單依token 〈W5〉固定詞彙 〈W6〉連線設定 〈W7〉port 〈W8〉opt讀取 〈W9〉接收上限 〈WR〉執行期失敗之回報 〈REG〉合法呼叫不變
 import assert from 'assert'
+import zlib from 'zlib'
 import { startChild, openWs, tryOpenWs, openNet, frame, occupy, killAll, isGone, wait, waitUntil } from './tools/comorWsTools.mjs'
 
 
 //ALL, 全部函數名稱(含點號, 不含非函數與繼承者)
 let ALL = ['pub', 'adm', 'echo', 'grp.add', 'slow', 'boom', 'boomSync', 'boomCode', 'boomCodeNum', 'boomStr', 'boomObj', 'boomNull', 'boomUndef', 'boomNum', 'boomEmptyMsg', 'boomHostileStr', 'boomGetter', 'boomProxy', 'boomMsg', 'boomMsgStr', 'zero', 'no', 'empty', 'nul', 'undef', 'big', 'circ', 'hostileOut']
+
+
+//TAG, 診斷標籤之前綴
+let TAG = 'w-comor-websocket WComorWebsocketServer'
+
+
+//NOTICE, 未設驗證時之固定提示
+let NOTICE = `[${TAG}] no verification is set, anyone who can connect can use this service; set opt.authenticate to require it`
+
+
+//flat, 主控台輸出之連續空白併為一個(console.warn之第2引數為物件, 過長者會折行)
+function flat(t) {
+    return t.replace(/\s+/g, ' ')
+}
 
 
 //boot, 起子行程伺服器並等其監聽
@@ -234,12 +249,13 @@ describe('api-server', function() {
 
         it('authenticate同步拋錯、reject、回傳非Promise: 握手與每則訊息皆不使行程結束', async function() {
             await single({}, async function(srv) {
-                for (let t of ['syncthrow', 'rej', 'rejnull', 'bad', 'nonpm-true', 'nonpm-false']) {
+                for (let t of ['syncthrow', 'rej', 'rejnull', 'bad', 'nonpm-undef', 'nonpm-false']) {
                     let r = await tryOpenWs(srv.port, t)
                     assert.strictEqual(r.ok, false, `handshake ${t}`)
                     let c = await openWs(srv.port, 'u')
                     let m = await c.rpc('pub', null, t)
                     assert.deepStrictEqual(m.output, { err: 'can not authenticate token' }, t)
+                    assert.strictEqual(m.reject, true, t)
                     c.close()
                 }
             })
@@ -267,24 +283,26 @@ describe('api-server', function() {
     })
 
 
-    describe('〈WR〉執行期失敗之回報(啟動失敗、onClientChange失敗)', function() {
+    describe('〈WR〉啟動失敗以reject回應, 執行期失敗(onClientChange)交診斷出口', function() {
 
-        it('埠被占用: 不使行程結束, 以funLog(reason為start)回報安全摘要, 且不印出Server running', async function() {
+        //assertPortInUse, 建構所回傳之Promise以原錯誤reject(帶code), 未監聽亦不印出Server running, 行程仍在
+        async function assertPortInUse(srv) {
+            let e = await srv.ctor()
+            assert.strictEqual(e.ok, false)
+            assert.strictEqual(e.pm, true, 'rejected, not thrown')
+            assert.strictEqual(e.code, 'EADDRINUSE')
+            await srv.sync()
+            assert.strictEqual(srv.of('listening').length, 0)
+            assert.strictEqual(srv.of('out').length, 0, 'nothing is printed')
+            assert.ok(srv.alive())
+        }
+
+        it('埠被占用: 以原錯誤reject(code為EADDRINUSE), 不使行程結束, 不印出Server running, 不另交funLog', async function() {
             let occ = await occupy()
             let srv = await startChild({}, { port: occ.port })
             try {
-                let e = await srv.waitEvent(function(x) {
-                    return x.ev === 'funLog'
-                }, 'start failure report')
-                assert.strictEqual(e.msg, '[w-comor-websocket WComorWebsocketServer] server start failed (Error EADDRINUSE)')
-                assert.deepStrictEqual(e.info, { fn: 'w-comor-websocket WComorWebsocketServer', reason: 'start' })
-                assert.strictEqual(srv.count(function(x) {
-                    return x.ev === 'listening'
-                }), 0)
-                assert.strictEqual(srv.count(function(x) {
-                    return x.ev === 'out' && x.line.includes('Server running')
-                }), 0)
-                await wait(200)
+                await assertPortInUse(srv)
+                assert.strictEqual(srv.of('funLog').length, 0)
                 await finish(srv)
             }
             finally {
@@ -292,23 +310,22 @@ describe('api-server', function() {
             }
         })
 
-        it('埠可用: 開始監聽後輸出Server running at(含opt.port之值)', async function() {
+        it('埠可用: 開始監聽後輸出Server running at(主機為localhost, 埠為實際監聽者)', async function() {
             await single({ opt: { port: 9123 } }, async function(srv) {
                 let e = await srv.waitEvent(function(x) {
                     return x.ev === 'out' && x.line.includes('Server running')
                 }, 'running line')
-                assert.strictEqual(e.line, 'Server running at: ws://localhost:9123')
+                assert.strictEqual(e.line, `Server running at: ws://localhost:${srv.port}`)
+                assert.strictEqual(srv.of('listen')[0].port, 9123)
             })
         })
 
-        it('埠被占用且未給funLog: 改以console.warn(stderr)輸出同一訊息, 不使行程結束', async function() {
+        it('埠被占用且未給funLog: 同以reject回應, 不輸出至主控台', async function() {
             let occ = await occupy()
             let srv = await startChild({ funLog: false }, { port: occ.port })
             try {
-                await waitUntil(function() {
-                    return srv.err.includes('server start failed')
-                }, 'console.warn output')
-                assert.ok(srv.err.includes('[w-comor-websocket WComorWebsocketServer] server start failed (Error EADDRINUSE)'))
+                await assertPortInUse(srv)
+                assert.strictEqual(srv.err, '')
                 await finish(srv)
             }
             finally {
@@ -317,14 +334,12 @@ describe('api-server', function() {
         })
 
         ;['throw', 'reject'].forEach(function(mode) {
-            it(`埠被占用且funLog自身${mode === 'throw' ? '拋錯' : '回傳rejection'}: 不使行程結束`, async function() {
+            it(`埠被占用、未給authenticate且funLog自身${mode === 'throw' ? '拋錯' : '回傳rejection'}: 提示恰一次, 仍以EADDRINUSE reject, 不使行程結束`, async function() {
                 let occ = await occupy()
-                let srv = await startChild({ funLog: mode }, { port: occ.port })
+                let srv = await startChild({ funLog: mode, auth: false }, { port: occ.port })
                 try {
-                    await srv.waitEvent(function(x) {
-                        return x.ev === 'funLog'
-                    }, 'funLog called')
-                    await wait(200)
+                    await assertPortInUse(srv)
+                    assert.deepStrictEqual(srv.of('funLog').map((e) => [e.msg, e.info.reason]), [[NOTICE, 'noAuthenticate']])
                     await finish(srv)
                 }
                 finally {
@@ -351,8 +366,9 @@ describe('api-server', function() {
                 for (let e of srv.events.filter(function(x) {
                     return x.ev === 'funLog'
                 })) {
-                    assert.strictEqual(e.msg, '[w-comor-websocket WComorWebsocketServer] onClientChange failed (Error)')
-                    assert.deepStrictEqual(e.info, { fn: 'w-comor-websocket WComorWebsocketServer', reason: 'onClientChange' })
+                    assert.strictEqual(e.msg, `[${TAG}] onClientChange failed`)
+                    assert.deepStrictEqual(e.info, { fn: TAG, reason: 'onClientChange', errType: 'Error' })
+                    assert.strictEqual(e.detail, 'Error: SECRET-MARK-onClientChange ws://***@db.local/x', '第3引數為遮蔽憑證後之錯誤')
                 }
                 await healthy(srv)
                 await finish(srv)
@@ -364,8 +380,9 @@ describe('api-server', function() {
             let c = await openWs(srv.port, 'u')
             await c.rpc('pub', null, 'u')
             await waitUntil(function() {
-                return srv.err.includes('onClientChange failed (Error)')
+                return flat(srv.err).includes(`[${TAG}] onClientChange failed { fn: '${TAG}', reason: 'onClientChange', errType: 'Error' }`)
             }, 'console.warn output')
+            assert.strictEqual(srv.err.includes('SECRET-MARK'), false, '未開logDetail者不含錯誤訊息')
             c.close()
             await finish(srv)
         })
@@ -513,25 +530,23 @@ describe('api-server', function() {
             assert.strictEqual(r.output, 'pub')
         })
 
-        it('驗證失敗與找不到函數之回覆不含reject旗標(請求自帶者亦不沿用)', async function() {
-            c.send({ token: 'denied', _id: 'forge-2', func: 'pub', reject: true })
-            c.send({ token: 'u', _id: 'forge-3', func: 'nope', reject: true })
-            let r2 = await c.waitMsg(function(m) {
-                return m._id === 'forge-2'
-            })
-            let r3 = await c.waitMsg(function(m) {
-                return m._id === 'forge-3'
-            })
-            assert.strictEqual(r2.reject, undefined)
-            assert.strictEqual(r3.reject, undefined)
+        it('驗證不通過與找不到函數之回覆: reject恰為true, 且只由本服務設定(請求自帶true或false者皆不沿用)', async function() {
+            for (let own of [true, false]) {
+                c.send({ token: 'denied', _id: `forge-2-${own}`, func: 'pub', reject: own })
+                c.send({ token: 'u', _id: `forge-3-${own}`, func: 'nope', reject: own })
+                for (let id of [`forge-2-${own}`, `forge-3-${own}`]) {
+                    let r = await c.waitMsg(function(m) {
+                        return m._id === id
+                    })
+                    assert.strictEqual(r.reject, true, id)
+                }
+            }
         })
 
-        it('回覆不含原input, 且仍帶token、_id、func', async function() {
+        it('回覆只含_id與output, 不含請求之token、func與input', async function() {
             let r = await c.rpc('echo', { big: 'x'.repeat(100) }, 'u')
-            assert.strictEqual(Object.prototype.hasOwnProperty.call(r, 'input'), false)
+            assert.deepStrictEqual(Object.keys(r).sort(), ['_id', 'output'])
             assert.deepStrictEqual(r.output, { big: 'x'.repeat(100) })
-            assert.strictEqual(r.token, 'u')
-            assert.strictEqual(r.func, 'echo')
         })
 
         it('input為null、未給、各種型別: 傳給函數原值, 不使行程結束', async function() {
@@ -559,20 +574,23 @@ describe('api-server', function() {
                     return m._id === 'nofunc'
                 })
                 assert.deepStrictEqual(r.output, { err: 'can not find function' })
+                assert.strictEqual(r.reject, true)
                 let r2 = await c.rpc('x', null, 'u')
                 assert.strictEqual(r2.output, 'X-RAN', '夾具之x函數可被正常呼叫')
                 c.close()
             })
         })
 
-        it('回覆送出時連線已被中斷: 不使行程結束, 輸出含原因之send output error紀錄', async function() {
+        it('回覆送出時連線已被中斷: 不使行程結束, 以funLog(reason為send)回報, 主控台無送出失敗之輸出', async function() {
             await single({ extra: 'drop' }, async function(srv) {
                 let c = await openWs(srv.port, 'u')
                 c.send({ token: 'u', _id: 'drop1', func: 'dropAndReply' })
                 let e = await srv.waitEvent(function(x) {
-                    return x.ev === 'out' && x.line.startsWith('Server: send output error: ')
-                }, 'send output error line')
-                assert.ok(e.line.length > 'Server: send output error: '.length, '紀錄含錯誤原因')
+                    return x.ev === 'funLog'
+                }, 'send failure report')
+                assert.strictEqual(e.msg, `[${TAG}] send output failed`)
+                assert.strictEqual(e.info.reason, 'send')
+                assert.deepStrictEqual(srv.of('out').map((x) => x.line), [`Server running at: ws://localhost:${srv.port}`])
                 c.close()
             })
         })
@@ -630,7 +648,7 @@ describe('api-server', function() {
                 let r = await c.rpc(f, null, 'u')
                 assert.deepStrictEqual(r.output, expected)
                 assert.strictEqual(r.reject, true)
-                assert.deepStrictEqual(Object.keys(r).sort(), ['_id', 'func', 'output', 'reject', 'token'])
+                assert.deepStrictEqual(Object.keys(r).sort(), ['_id', 'output', 'reject'])
                 assertClean(c, r)
             })
         })
@@ -653,18 +671,18 @@ describe('api-server', function() {
             await finish(srv)
         })
 
-        //回傳值經JSON序列化後會被省略者: 回覆照常帶token、_id、func
+        //回傳值經JSON序列化後會被省略者
         ;['fnOut', 'classOut', 'symOut', 'toJsonUndefOut', 'toJsonFnOut'].forEach(function(f) {
             it(`${f}: 回覆output為{ err: 'can not serialize output' }且reject為true, 不含原始碼與stack`, async function() {
                 let r = await c.rpc(f, null, 'u')
                 assert.deepStrictEqual(r.output, { err: 'can not serialize output' })
                 assert.strictEqual(r.reject, true)
-                assert.deepStrictEqual(Object.keys(r).sort(), ['_id', 'func', 'output', 'reject', 'token'])
+                assert.deepStrictEqual(Object.keys(r).sort(), ['_id', 'output', 'reject'])
                 assertClean(c, r)
             })
         })
 
-        //序列化拋錯者: 同一固定錯誤(回覆只帶_id、output、reject)
+        //序列化拋錯者: 同一固定錯誤
         ;['bigNestedOut', 'toJsonGetterThrowOut'].forEach(function(f) {
             it(`${f}: 回覆output為{ err: 'can not serialize output' }且reject為true`, async function() {
                 let r = await c.rpc(f, null, 'u')
@@ -694,7 +712,7 @@ describe('api-server', function() {
     })
 
 
-    describe('〈W3〉驗證: authenticate之reject、拋錯、回傳非Promise皆視為驗證失敗', function() {
+    describe('〈W3〉驗證: 等候後恰為true才通過(直接回傳與Promise相同), 其餘皆為驗證不通過', function() {
         let srv = null
 
         before(async function() {
@@ -706,7 +724,7 @@ describe('api-server', function() {
             await finish(srv)
         })
 
-        let denied = ['syncthrow', 'rej', 'rejnull', 'bad', 'denied', 'zero', 'nonpm-true', 'nonpm-false', 'nonpm-undef', 'nonpm-str']
+        let denied = ['syncthrow', 'rej', 'rejnull', 'bad', 'denied', 'zero', 'truthy', 'nonpm-false', 'nonpm-undef', 'nonpm-str']
         denied.forEach(function(t) {
             it(`token為${t}: 握手以401拒絕, 每則訊息回固定之驗證失敗訊息且不執行函數`, async function() {
                 let h = await tryOpenWs(srv.port, t)
@@ -719,6 +737,7 @@ describe('api-server', function() {
                 })
                 let r = await c.rpc('adm', null, t)
                 assert.deepStrictEqual(r.output, { err: 'can not authenticate token' })
+                assert.strictEqual(r.reject, true)
                 await flushEvents(srv, c)
                 assert.strictEqual(srv.count(function(e) {
                     return e.ev === 'call'
@@ -727,8 +746,8 @@ describe('api-server', function() {
             })
         })
 
-        ;['truthy', 'u', '*'].forEach(function(t) {
-            it(`token為${t}(Promise resolve為真值): 握手通過, 呼叫成功`, async function() {
+        ;['nonpm-true', 'u', '*'].forEach(function(t) {
+            it(`token為${t}(直接回傳或以Promise resolve為true): 握手通過, 呼叫成功`, async function() {
                 let c = await openWs(srv.port, t)
                 let r = await c.rpc('pub', null, t)
                 assert.strictEqual(r.output, 'pub')
@@ -736,11 +755,13 @@ describe('api-server', function() {
             })
         })
 
-        it('未給authenticate: 全部通過', async function() {
+        it('未給authenticate: 全部通過, 啟動時提示恰一次', async function() {
             let s = await boot({ auth: false })
             let c = await openWs(s.port, 'whatever')
             assert.strictEqual((await c.rpc('pub', null, 'anything')).output, 'pub')
             c.close()
+            await s.sync()
+            assert.deepStrictEqual(s.of('funLog'), [{ ev: 'funLog', msg: NOTICE, info: { fn: TAG, reason: 'noAuthenticate' }, n: 2, detail: '__undefined__' }])
             await finish(s)
         })
 
@@ -754,7 +775,7 @@ describe('api-server', function() {
             await finish(s)
         })
 
-        //建構時拒絕: authenticate與filterFuncs給了而非函數
+        //以reject拒絕啟動: authenticate與filterFuncs給了而非函數
         let invalid = [
             ['字串', 'abc'],
             ['物件', {}],
@@ -768,12 +789,13 @@ describe('api-server', function() {
         ]
         ;['authenticate', 'filterFuncs'].forEach(function(key) {
             invalid.forEach(function([name, v]) {
-                it(`${key}給了${name}: 建構時拋固定訊息, 不建立伺服器`, async function() {
+                it(`${key}給了${name}: 以固定訊息reject(不同步拋錯), 不建立伺服器`, async function() {
                     let s = await startChild({ opt: { [key]: v } })
                     let e = await s.waitEvent(function(x) {
                         return x.ev === 'ctor'
                     }, 'ctor')
                     assert.strictEqual(e.ok, false)
+                    assert.strictEqual(e.pm, true)
                     assert.strictEqual(e.message, `invalid opt.${key}: must be a function`)
                     assert.strictEqual(s.count(function(x) {
                         return x.ev === 'listen'
@@ -802,7 +824,7 @@ describe('api-server', function() {
         let c = null
 
         before(async function() {
-            srv = await boot({ proto: true })
+            srv = await boot({})
             c = await openWs(srv.port, 'u')
         })
 
@@ -824,7 +846,7 @@ describe('api-server', function() {
             return adminRuns()
         }
 
-        it('getFuncs: 只含opt.funcs自有且為函數之鍵(不含非函數值、物件、繼承之函數、原型鏈名稱)', async function() {
+        it('getFuncs: 只含opt.funcs自有且為函數之鍵(不含非函數值、物件、原型鏈名稱)', async function() {
             let r = await c.rpc('getFuncs', null, 'u')
             assert.deepStrictEqual(r.output, { sys: 'sys', funcs: ALL })
         })
@@ -835,6 +857,7 @@ describe('api-server', function() {
             let before = await adminRunsSettled()
             let r2 = await c.rpc('adm', null, 'guest')
             assert.deepStrictEqual(r2.output, { err: 'can not find function' })
+            assert.strictEqual(r2.reject, true)
             assert.strictEqual(await adminRunsSettled(), before)
         })
 
@@ -866,6 +889,7 @@ describe('api-server', function() {
             assert.deepStrictEqual(r1.output.funcs, ['pub'])
             assert.strictEqual(r2.output, 'ADMIN-RAN')
             assert.deepStrictEqual(r3.output, { err: 'can not find function' })
+            assert.strictEqual(r3.reject, true)
             assert.deepStrictEqual(r4.output.funcs, ALL)
         })
 
@@ -893,21 +917,22 @@ describe('api-server', function() {
         })
 
         ;['fnonarr', 'fnull'].forEach(function(t) {
-            it(`filterFuncs回傳非陣列(${t}): 該次呼叫以錯誤回覆, 不執行函數, 行程不結束`, async function() {
+            it(`filterFuncs回傳非陣列(${t}): 該次呼叫以固定訊息回覆, 不執行函數, 行程不結束`, async function() {
                 for (let f of ['getFuncs', 'adm']) {
                     let before = await adminRunsSettled()
                     let r = await c.rpc(f, null, t)
-                    assert.deepStrictEqual(r.output, { err: 'invalid filterFuncs result: must be an array', name: 'Error' })
+                    assert.deepStrictEqual(r.output, { err: 'can not filter functions' })
                     assert.strictEqual(r.reject, true)
                     assert.strictEqual(await adminRunsSettled(), before)
                 }
             })
         })
 
-        it('filterFuncs reject: 該次呼叫以錯誤回覆(reject旗標), 其後之呼叫不受影響', async function() {
+        it('filterFuncs reject: 該次呼叫以固定訊息回覆(reject旗標, 不含其錯誤文字), 其後之呼叫不受影響', async function() {
             let r = await c.rpc('pub', null, 'ffail')
-            assert.deepStrictEqual(r.output, { err: 'filter failed', name: 'Error' })
+            assert.deepStrictEqual(r.output, { err: 'can not filter functions' })
             assert.strictEqual(r.reject, true)
+            assert.strictEqual(c.raws[c.msgs.indexOf(r)].includes('filter failed'), false)
             let r2 = await c.rpc('pub', null, 'u')
             assert.strictEqual(r2.output, 'pub')
         })
@@ -921,6 +946,7 @@ describe('api-server', function() {
             it(`函數名稱${JSON.stringify(f)}: 回固定之找不到函數訊息, 不回顯名稱`, async function() {
                 let r = await c.rpc(f, null, 'u')
                 assert.deepStrictEqual(r.output, { err: 'can not find function' })
+                assert.strictEqual(r.reject, true)
             })
         })
 
@@ -933,6 +959,7 @@ describe('api-server', function() {
                 })
                 let r = await c.rpc(v, null, 'u')
                 assert.deepStrictEqual(r.output, { err: 'can not find function' })
+                assert.strictEqual(r.reject, true)
                 await flushEvents(srv, c)
                 assert.strictEqual(srv.count(function(e) {
                     return e.ev === 'call'
@@ -946,6 +973,7 @@ describe('api-server', function() {
                 return m._id === 'nofunc'
             })
             assert.deepStrictEqual(r.output, { err: 'can not find function' })
+            assert.strictEqual(r.reject, true)
         })
 
         it('名稱含點號之函數(grp.add)可呼叫', async function() {
@@ -988,17 +1016,20 @@ describe('api-server', function() {
         it('找不到函數: output恰為{ err: "can not find function" }, 不含函數名稱與input', async function() {
             let r = await c.rpc('Marker-Func-9137', { secret: 'Marker-Input-4471' }, 'u')
             assert.deepStrictEqual(r.output, { err: 'can not find function' })
+            assert.strictEqual(r.reject, true)
         })
 
         it('驗證失敗: output恰為{ err: "can not authenticate token" }, 不含token', async function() {
             let r = await c.rpc('pub', { secret: 'Marker-Input-4471' }, 'denied')
             assert.deepStrictEqual(r.output, { err: 'can not authenticate token' })
+            assert.strictEqual(r.reject, true)
         })
 
         it('驗證失敗之token含特殊字元: 同一固定訊息', async function() {
             for (let t of ['deny:a b', 'deny:中文token', 'deny:<script>', `deny:${'x'.repeat(2000)}`]) {
                 let r = await c.rpc('pub', null, t)
                 assert.deepStrictEqual(r.output, { err: 'can not authenticate token' })
+                assert.strictEqual(r.reject, true)
             }
         })
 
@@ -1078,11 +1109,21 @@ describe('api-server', function() {
             await finish(srv)
         })
 
-        it('握手網址無法解析(請求路徑為//): authenticate收到空字串(字串型別), 不使行程結束', async function() {
+        //請求路徑不影響token之取得: 自第一個?之後取至#為止; 以net送出, 使請求列與所寫者相同
+        let targets = [
+            ['//?token=ok', 'ok'], ['//srv/x?token=ok', 'ok'], ['//a:b/?token=ok', 'ok'], ['//%zz/?token=ok', 'ok'], ['///?token=ok', 'ok'],
+            ['/a//b?x=1&token=ok', 'ok'], ['/x?token=ok#a', 'ok'], ['/x?token=ok#?token=no', 'ok'], ['/x?token=a?b', 'a?b'], ['/x?a=?token=no', ''], ['/x??token=no', ''],
+            ['//', ''], ['//srv/x', ''],
+        ]
+        it(`請求路徑以//起首與其餘不尋常之請求目標(${targets.map((v) => v[0]).join(' ')}): authenticate照常收到所帶之token, 未帶者為空字串`, async function() {
             let srv = await boot({})
-            let c = await openWs(srv.port, 'u', { query: '/?token=x' })
-            c.close()
-            assert.deepStrictEqual(await authTokens(srv, 1), [''])
+            for (let [target, token] of targets) {
+                srv.events.length = 0
+                let raw = await openNet(srv.port, target.slice(1))
+                assert.strictEqual(raw.status, 101, target)
+                assert.deepStrictEqual(await authTokens(srv, 1), [token], target)
+                raw.close()
+            }
             await healthy(srv)
             await finish(srv)
         })
@@ -1093,17 +1134,17 @@ describe('api-server', function() {
     describe('〈W7〉port: 給了而無效即拒, 未給為8080', function() {
 
         let bad = [
-            ['0', 0], ['負數', -1], ['70000', 70000], ['65536', 65536], ['小數', 1.5], ['字串abc', 'abc'], ['字串0x10', '0x10'], ['空字串', ''],
+            ['負數', -1], ['70000', 70000], ['65536', 65536], ['小數', 1.5], ['字串abc', 'abc'], ['字串0x10', '0x10'], ['空字串', ''],
             ['Infinity', { $ref: 'Infinity' }], ['-Infinity', { $ref: '-Infinity' }], ['NaN', { $ref: 'NaN' }], ['true', true], ['false', false], ['物件', {}], ['陣列', [8080]], ['字串小數', '80.5'],
         ]
         bad.forEach(function([name, v]) {
-            it(`port為${name}: 建構時拋固定訊息, 不建立伺服器, 不取預設`, async function() {
+            it(`port為${name}: 以固定訊息reject, 不建立伺服器, 不取預設`, async function() {
                 let s = await startChild({ opt: { port: v } })
                 let e = await s.waitEvent(function(x) {
                     return x.ev === 'ctor'
                 }, 'ctor')
                 assert.strictEqual(e.ok, false)
-                assert.strictEqual(e.message, 'invalid opt.port: must be an integer from 1 to 65535')
+                assert.strictEqual(e.message, 'invalid opt.port: must be an integer from 0 to 65535')
                 assert.strictEqual(s.count(function(x) {
                     return x.ev === 'listen'
                 }), 0, 'no server created')
@@ -1111,9 +1152,9 @@ describe('api-server', function() {
             })
         })
 
-        let good = [['整數', 18081, 18081], ['字串型整數', '18082', 18082], ['1', 1, 1], ['65535', 65535, 65535], ['帶空白之字串', ' 18083 ', 18083]]
+        let good = [['0', 0, 0], ['字串型之0', '0', 0], ['整數', 18081, 18081], ['字串型整數', '18082', 18082], ['1', 1, 1], ['65535', 65535, 65535], ['帶空白之字串', ' 18083 ', 18083]]
         good.forEach(function([name, v, expected]) {
-            it(`port為${name}: 傳給ws之埠為${expected}, 不寫回opt`, async function() {
+            it(`port為${name}: 傳給listen之埠為${expected}, 不寫回opt`, async function() {
                 let s = await boot({ opt: { port: v } })
                 assert.strictEqual(s.events.find(function(x) {
                     return x.ev === 'listen'
@@ -1143,15 +1184,13 @@ describe('api-server', function() {
 
         //undefined與null視為未給而取各鍵預設(不建立於此清單)
         ;[['undefined', { $ref: 'undefined' }], ['null', null]].forEach(function([name, v]) {
-            it(`opt為${name}: 視為未給, 以各鍵預設建立伺服器(埠8080、不驗證、無函數、接收上限104857600、不警告)`, async function() {
+            it(`opt為${name}: 視為未給, 以各鍵預設建立伺服器(埠8080、監聽全部介面、不驗證而以console.warn提示一次、無函數、接收上限104857600、無opt無效鍵之警告)`, async function() {
                 let s = await boot({ rawOpt: v })
                 let e = s.events.find(function(x) {
                     return x.ev === 'ctor'
                 })
                 assert.strictEqual(e.ok, true)
-                assert.strictEqual(s.events.find(function(x) {
-                    return x.ev === 'listen'
-                }).port, 8080)
+                assert.deepStrictEqual(s.of('listen').map((x) => [x.port, x.host, x.n]), [[8080, '__undefined__', 1]], '只給port, 不把host傳給下層')
                 let c = await openWs(s.port, 'anything')
                 let r = await c.rpc('getFuncs', null, 'anything')
                 assert.deepStrictEqual(r.output, { sys: 'sys', funcs: [] })
@@ -1159,9 +1198,8 @@ describe('api-server', function() {
                     return x.ev === 'upgrade'
                 }, 'upgrade')
                 assert.strictEqual(u.maxPayload, 104857600)
-                assert.strictEqual(s.count(function(x) {
-                    return x.ev === 'funLog'
-                }), 0)
+                assert.strictEqual(s.of('funLog').length, 0)
+                assert.strictEqual(flat(s.err).trim(), `${NOTICE} { fn: '${TAG}', reason: 'noAuthenticate' }`)
                 c.close()
                 await finish(s)
             })
@@ -1169,12 +1207,13 @@ describe('api-server', function() {
 
         let bad = [['數字', 5], ['字串', 'abc'], ['陣列', []], ['函數', { $ref: 'fn' }], ['true', true], ['類別實例', { $ref: 'instance' }], ['已撤銷之Proxy', { $ref: 'revoked' }]]
         bad.forEach(function([name, v]) {
-            it(`opt為${name}: 建構時拋固定訊息, 不建立伺服器`, async function() {
+            it(`opt為${name}: 以固定訊息reject(不同步拋錯), 不建立伺服器`, async function() {
                 let s = await startChild({ rawOpt: v })
                 let e = await s.waitEvent(function(x) {
                     return x.ev === 'ctor'
                 }, 'ctor')
                 assert.strictEqual(e.ok, false)
+                assert.strictEqual(e.pm, true)
                 assert.strictEqual(e.message, 'invalid opt: must be a readable object')
                 assert.strictEqual(s.count(function(x) {
                     return x.ev === 'listen'
@@ -1222,8 +1261,8 @@ describe('api-server', function() {
                 return x.msg
             })
             let tag = '[w-comor-websocket WComorWebsocketServer]'
-            assert.ok(msgs.includes(`${tag} invalid opt.maxMessageBytes: must be a positive integer, using default 104857600`), msgs.join(' | '))
-            assert.ok(msgs.includes(`${tag} invalid opt.funcs: must be an object, using default none`), msgs.join(' | '))
+            assert.ok(msgs.includes(`${tag} invalid opt.maxMessageBytes: must be an integer from 1 to 2147483647, using default 104857600`), msgs.join(' | '))
+            assert.ok(msgs.includes(`${tag} invalid opt.funcs: must be a plain object, using default none`), msgs.join(' | '))
             assert.strictEqual(JSON.stringify(s.events).includes('SECRET-VALUE-773'), false)
             await finish(s)
         })
@@ -1248,9 +1287,10 @@ describe('api-server', function() {
             return JSON.stringify({ token: 'u', _id: 'big', func: 'echo', input: 'a'.repeat(pad) })
         }
 
-        it('傳給ws之maxPayload: 未給為104857600, 給了正整數(含字串型)採用, 無效者取預設', async function() {
+        it('傳給ws之maxPayload: 未給為104857600, 給了1至2147483647之整數(含字串型)採用, 無效者(含超出上界而會被ws以32位元截斷者)取預設', async function() {
             let cases = [
-                [{ $ref: 'undefined' }, 104857600], [null, 104857600], [2048, 2048], ['4096', 4096], [1, 1],
+                [{ $ref: 'undefined' }, 104857600], [null, 104857600], [2048, 2048], ['4096', 4096], [1, 1], [2147483647, 2147483647],
+                [2147483648, 104857600], [3000000000, 104857600], [4294967296, 104857600], [4294967297, 104857600],
                 [0, 104857600], [-5, 104857600], [1.5, 104857600], ['abc', 104857600], [{ $ref: 'NaN' }, 104857600], [{ $ref: 'Infinity' }, 104857600], [{}, 104857600], [true, 104857600], ['', 104857600],
             ]
             for (let [v, expected] of cases) {
@@ -1286,6 +1326,26 @@ describe('api-server', function() {
             })
         })
 
+        it('壓縮前與壓縮後之大小皆不得超過上限: 只有壓縮後超過者與只有壓縮前超過者皆被關閉(碼1009); 對照: 同一則訊息不壓縮者被處理', async function() {
+            let grow = JSON.stringify({ token: 'u', _id: 'big', func: 'echo', input: 'q7Zp2LxV9cRk4TbN1wGy6HsJ0dMf8AeU3' })
+            let limit = Buffer.byteLength(grow)
+            let zipped = (s) => zlib.deflateRawSync(s, { finishFlush: zlib.constants.Z_SYNC_FLUSH }).length - 4 //傳輸時去掉末4位元組
+            assert.ok(zipped(grow) > limit)
+            assert.ok(zipped(msgOfBytes(limit + 1000)) < limit)
+            await single({ opt: { maxMessageBytes: limit } }, async function(srv) {
+                for (let [msg, compress, isOk] of [[grow, false, true], [grow, true, false], [msgOfBytes(limit + 1000), true, false]]) {
+                    let c = await openWs(srv.port, 'u', { ws: { perMessageDeflate: { threshold: 0 } } })
+                    c.ws.send(msg, { compress })
+                    if (isOk) {
+                        await c.waitMsg((m) => m._id === 'big')
+                        c.close()
+                    }
+                    await c.waitClosed()
+                    assert.strictEqual(c.closeCode() === 1009, !isOk, `${msg.length} ${compress} ${c.closeCode()}`)
+                }
+            })
+        })
+
         it('超過上限且之後仍持續送資料之連線: 行程不結束', async function() {
             await single({ opt: { maxMessageBytes: 2048 } }, async function(srv) {
                 let bad = await openNet(srv.port)
@@ -1309,14 +1369,14 @@ describe('api-server', function() {
 
     describe('〈REG〉合法呼叫之傳輸格式與結果不變', function() {
 
-        it('一般呼叫: 回覆欄位為token、_id、func、output, 結果正確', async function() {
+        it('一般呼叫: 回覆欄位為_id、output, 結果正確', async function() {
             await single({}, async function(srv) {
                 let c = await openWs(srv.port, 'u')
                 c.send({ token: 'u', _id: 'r1', func: 'grp.add', input: { a: 1, b: 2 } })
                 let r = await c.waitMsg(function(m) {
                     return m._id === 'r1'
                 })
-                assert.deepStrictEqual(r, { token: 'u', _id: 'r1', func: 'grp.add', output: 3 })
+                assert.deepStrictEqual(r, { _id: 'r1', output: 3 })
                 c.close()
             })
         })
@@ -1351,8 +1411,10 @@ describe('api-server', function() {
 
         it('握手時authenticate為Promise且延遲落定: 連線仍成功', async function() {
             await single({}, async function(srv) {
-                let c = await openWs(srv.port, 'truthy')
+                let c = await openWs(srv.port, 'a:late:100:true')
                 assert.strictEqual((await c.rpc('pub', null, 'u')).output, 'pub')
+                await srv.sync()
+                assert.strictEqual(srv.of('late').length, 1)
                 c.close()
             })
         })
