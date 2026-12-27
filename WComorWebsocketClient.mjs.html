@@ -222,9 +222,9 @@ function callUser(fn, ...args) {
  * 'W_COMOR_DISCONNECTED': 已送出而等待回覆時連線中斷或送出失敗；或呼叫當下尚未連線(含中斷後重連期間，不排隊、不於重連後重送)；
  * 'W_COMOR_REMOTE_ERROR': 伺服器端之函數沒有正常完成，錯誤訊息為伺服器端回傳之err(取不到文字者為'unknown error')：驗證不通過('can not authenticate token')、找不到函數或該token不可用('can not find function')、取得函數名單失敗('can not filter functions')、回傳值無法傳輸('can not serialize output')，以及函數自身拋錯或reject(其訊息，錯誤名稱與code分別為remoteName與remoteCode，有才有)；
  * 'W_COMOR_CLOSED': 已呼叫close，含關閉時正在等待回覆者，以及於輸入序列化時由其toJSON或存取器呼叫close者。
- * 是否失敗只看回覆之reject旗標，函數正常回傳之{ err: … }照常resolve。伺服器端之回覆只要帶該次呼叫之_id即落定，output為0、false、''、null者原樣resolve，無output者(函數回傳undefined)resolve為undefined。連線中斷後每隔1秒自動重連，直到呼叫close。
+ * 是否失敗只看回覆之reject旗標，函數正常回傳之{ err: … }照常resolve。伺服器端之回覆只要帶該次呼叫之_id即落定，output為0、false、''、null者原樣resolve，無output者(函數回傳undefined)resolve為undefined。連線中斷後每隔1秒自動重連，直到呼叫close，沒有不再重連之情形，故建構所回傳之Promise於取得函數名單之前不落定。
  *
- * 每次連線後以函數名稱getFuncs向伺服器端取得函數名單，只採該次呼叫之回覆，其output須為{ sys: 'sys', funcs: 陣列 }(自寫伺服器端者亦須如此)。取得失敗(驗證不通過、伺服器端過濾失敗、回覆不是名單)時，每條連線通知opt.error一次，建構所回傳之Promise不落定；連線仍在時不自行重新要求，待該連線中斷而重連後才再取一次。
+ * 每次連線後以函數名稱getFuncs向伺服器端取得函數名單，只採該次呼叫之回覆，其output須為{ sys: 'sys', funcs: 陣列 }(自寫伺服器端者亦須如此)。取得失敗(驗證不通過、伺服器端過濾失敗、回覆不是名單)時，每條連線通知opt.error一次，建構所回傳之Promise不落定；連線仍在時不自行重新要求，待該連線中斷而重連後才再取一次。失敗之原因只經opt.error通知，沒有可用之opt.error(未給或非函數)者，opt.debug為true時輸出一次固定訊息之警告(每個行程一次，不含原因)，未給opt.error又未開opt.debug者看不出原因；尚未取得過名單時之連線失敗(含握手被拒)亦依此警告，已取得後之重連失敗只通知opt.error。
  *
  * opt.open、opt.close、opt.error、opt.reconn拋錯者，其例外於下一輪事件迴圈原樣拋出(Node.js預設結束行程，瀏覽器為頁面未捕捉之錯誤)，不影響重連、取得函數名單與各呼叫之落定。
  *
@@ -237,7 +237,7 @@ function callUser(fn, ...args) {
  * @param {Function} [opt.close] 輸入監聽close函數
  * @param {Function} [opt.error] 輸入監聽error函數
  * @param {Function} [opt.reconn] 輸入監聽reconn函數
- * @param {Boolean} [opt.debug=false] 輸入是否於opt出現非預期輸入(含未宣告之鍵)時輸出警告，debug、funLog兩鍵本身無效者除外(取預設而不警告)，須恰為true才生效，預設false
+ * @param {Boolean} [opt.debug=false] 輸入是否輸出警告: opt出現非預期輸入(含未宣告之鍵；debug、funLog兩鍵本身無效者除外，取預設而不警告)，與沒有可用之opt.error而取得函數名單失敗(含尚未取得時之連線失敗)，須恰為true才生效，預設false
  * @param {Function} [opt.funLog] 輸入警告輸出函數，格式為(msg, { fn, reason, key })=>{}，未給則用console.warn
  * @returns {Promise} 回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果；opt、opt.token、opt.url無效或首次建構時網址無法建立連線時以Error reject(見上)。所回傳之Promise帶有close函數：無輸入，回傳Promise(只會resolve)，重複呼叫(含於回呼內與關閉途中呼叫者)回同一個Promise；呼叫後停止重連並關閉連線，至多等2秒，仍未關閉者於Node.js強制中斷；瀏覽器不能強制中斷，2秒後逕行resolve，連線由瀏覽器自行結束；不再通知任何回呼，尚未落定之建構Promise維持不落定。.then()所回傳之新Promise不帶close，須保留原Promise
  * @example
@@ -319,6 +319,7 @@ function WComorWebsocketClient(opt) {
     let wsc = null //WebSocket
     let pendings = new Map() //已送出而等待回覆之呼叫, key為呼叫_id, value為{ reject }
     let timerReconn = null //重連計時器
+    let gotFuncs = false //是否已取得過函數名單
     let closed = false //是否已呼叫close
     let endClose = function() {} //連線關閉時結束close之等待, 呼叫close當下連線已關閉者無須結束(瀏覽器於連線狀態變為已關閉後才依序發error與close, 於opt.error內呼叫close者其後仍有close事件)
 
@@ -387,6 +388,29 @@ function WComorWebsocketClient(opt) {
     let fClose = rd('close', null, isfun, 'a function', 'none')
     let fError = rd('error', null, isfun, 'a function', 'none')
     let fReconn = rd('reconn', null, isfun, 'a function', 'none')
+
+
+    //notifyNoFuncs, 取得函數名單失敗之唯一出口: 通知opt.error, 沒有可用者則於opt.debug為true時警告, 每個行程一次(由rd.warn去除重複), 訊息為固定詞彙; 已關閉者皆不做
+    function notifyNoFuncs(err) {
+        if (closed) {
+            return
+        }
+        if (fError === null) {
+            rd.warn('error', 'a function to receive why the function list can not be obtained', 'none')
+        }
+        notify(fError, err)
+    }
+
+
+    //notifyError, 連線失敗之通知: 名單尚未取得者亦為取得名單失敗, 經notifyNoFuncs; 已取得者只通知opt.error
+    function notifyError(err) {
+        if (gotFuncs) {
+            notify(fError, err)
+        }
+        else {
+            notifyNoFuncs(err)
+        }
+    }
 
 
     //failPendings, 使等待回覆之呼叫失敗並清除其登記與監聽器
@@ -478,7 +502,7 @@ function WComorWebsocketClient(opt) {
                         ev.removeAllListeners(_id)
                         pmm.reject(genErr('W_COMOR_DISCONNECTED', `can not send: ${func}`))
                     }
-                    notify(fError, err)
+                    notifyError(err)
                 }
             })
         }
@@ -511,6 +535,7 @@ function WComorWebsocketClient(opt) {
         if (get(output, 'sys') !== 'sys' || !isarr(get(output, 'funcs'))) {
             throw genRemoteErr(output)
         }
+        gotFuncs = true
         pm.resolve(bindFuncs(output.funcs, genFunc))
     }
 
@@ -524,9 +549,9 @@ function WComorWebsocketClient(opt) {
             .then(takeFuncs)
             .catch(function(err) {
 
-                //連線中斷已由close事件通知; 已關閉者由notify略過
+                //連線中斷已由close事件通知; 已關閉者由notifyNoFuncs略過
                 if (err.code !== 'W_COMOR_DISCONNECTED') {
-                    notify(fError, err)
+                    notifyNoFuncs(err)
                 }
 
             })
@@ -578,7 +603,7 @@ function WComorWebsocketClient(opt) {
 
     //onError, 只通知error回呼, 不重連: 下層w-websocket-client於error之後不再強制close(), 由ws與瀏覽器於連線失敗或中斷之各路徑自行觸發close(error之後恰一次), 重連只掛在onClose(onError亦重連則一次失敗會重連兩次)
     function onError(err) {
-        notify(fError, err)
+        notifyError(err)
     }
 
 
@@ -671,7 +696,7 @@ export default WComorWebsocketClient
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 26 2026 16:03:47 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 19:38:35 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
