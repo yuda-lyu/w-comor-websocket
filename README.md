@@ -316,6 +316,12 @@ await srv.close()
 - 伺服端之`srv.close()`關閉全部連線並釋放埠後resolve,其時`opt.onClientChange`皆已呼叫,同一埠可立即再用;執行中之函數不中斷,但結果不再送出;開始關閉時已在等候`opt.authenticate`或`opt.filterFuncs`之請求,通過後仍會執行該函數,結果不送出.尚在驗證之連線直接中斷.尚未落定之`opt.authenticate`與`opt.filterFuncs`,其時限計時器不取消,行程至多再存活`opt.checkTimeoutMs`.使用端會自行重連,直到其`close()`
 - 兩者皆無輸入,重複呼叫回同一個Promise,於`opt.onClientChange`或使用端之回呼內呼叫者亦同
 
+### 使用端尚未取得函數名單時
+
+- 連線失敗或中斷(含伺服端拒絕握手)者每約1秒重連一次,沒有不再重連之情形,故建構所回傳之Promise不落定,至取得函數名單才完成
+- 取得函數名單失敗(連上後驗證不通過,`opt.filterFuncs`失敗,回覆不是名單)者,該Promise同樣不落定,待該連線中斷而重連後才再取一次
+- 失敗之原因只經`opt.error`通知.沒有可用之`opt.error`(未給或非函數)而取得函數名單失敗或連線失敗(含握手被拒)者,於`opt.debug: true`時警告一次(每個行程一次,不含原因);未給`opt.error`又未開`opt.debug`者看不出原因.已取得函數名單後之重連失敗不警告,請給`opt.error`
+
 ### 使用端之`opt.url`
 
 - 須為`ws://`或`wss://`起首之完整網址(協定不分大小寫,斜線恰為兩個),可含路徑與查詢,不得含片段(`#`之後有內容者;只有尾端一個`#`者視為沒有片段)
@@ -362,6 +368,10 @@ await srv.close()
 | `W_COMOR_CLOSED` | 已呼叫使用端之`close()`,含關閉時正在等待回覆者 |
 
 ## Breaking changes
+### 晚於1.1.77(沒有破壞性變更)
+
+* 新增:使用端取得函數名單失敗(含尚未取得時之連線失敗)而沒有可用之`opt.error`(未給或非函數)者,於`opt.debug: true`時以固定訊息警告一次(`opt.funLog`或`console.warn`,每個行程一次,不含原因).
+
 ### 晚於1.1.76
 
 伺服端與使用端須同時升級(各項只影響一端者於該項註明).

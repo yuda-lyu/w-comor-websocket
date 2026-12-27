@@ -18,13 +18,14 @@
 | 使用端:每次呼叫必定落定(`W_COMOR_INVALID_INPUT`、`W_COMOR_DISCONNECTED`、`W_COMOR_REMOTE_ERROR`〔含被拒與找不到函數〕、`W_COMOR_CLOSED`;假值輸出;清除監聽與待回覆登記;序列化途中關閉者以`W_COMOR_CLOSED`拒絕;輸入只序列化一次,序列化後消失者亦以`W_COMOR_INVALID_INPUT`拒絕而不送出);收到之訊息以型別判定,可於Web Worker內使用 | 已做到 | C2 | 〈C2〉、`test/api-transfer.test.mjs` |
 | 使用端:函數名單之綁定(名稱以路徑解讀,結果與名單次序無關,各層為一般物件;不提供之名稱整個略過,不留下空的上層,亦不影響其餘;只採自己所送`getFuncs`之回覆;與同族套件同一份`bindFuncs`)(晚於1.1.76) | 已做到 | C4 | `test/api-client.test.mjs`〈C4〉 |
 | 使用端:重連(固定1秒;一次連線失敗只重連一次,重連只掛在`onClose`;連線被拒、DNS失敗、握手被拒等走`error`與`close`事件者每次失敗重連一次,首次建構即遇之設定錯誤不重連);四個回呼拋錯者例外照樣浮現而不打斷重連、取名單與各呼叫之落定(晚於1.1.76) | 已做到 | C3、C5 | 〈C3〉〈C5〉、`test/api-callback.test.mjs` |
-| 使用端:`close()`,其後不再通知任何回呼(事件派送途中才關閉者亦同),重複呼叫與關閉途中之重入皆得同一個Promise;取得函數名單失敗每條連線通知`opt.error`一次(晚於1.1.76) | 已做到 | C5、C7 | `test/api-client-close.test.mjs`〈C5〉〈C7〉、`test/api-close-reentry.test.mjs`、`test/api-callback.test.mjs` |
+| 使用端:`close()`,其後不再通知任何回呼(事件派送途中才關閉者亦同),重複呼叫與關閉途中之重入皆得同一個Promise;取得函數名單失敗每條連線通知`opt.error`一次(晚於1.1.76),沒有可用之`opt.error`者(含尚未取得名單時之連線失敗)於`debug`為`true`時每個行程提示一次(晚於1.1.77) | 已做到 | C5、C7、C9 | `test/api-client-close.test.mjs`〈C5〉〈C7〉、`test/api-nofuncs.test.mjs`、`test/api-close-reentry.test.mjs`、`test/api-callback.test.mjs` |
 | 使用端與伺服器之端對端、新舊互通 | 已做到 | 三 | `test/api-client.test.mjs`〈C6〉、`test/api-compat.test.mjs` |
 
 ## 二、測試
 
 * `test/api-server.test.mjs`:252案(伺服器於子行程執行,以離開碼證明行程未結束).
 * `test/api-server-access.test.mjs`:171案(驗證、時限、提示、監聽位址、關閉、診斷出口、回覆形狀;多個伺服器共用一個子行程).
+* `test/api-nofuncs.test.mjs`:46案(尚未取得名單之使用端:名單失敗與連線失敗而沒有可用之`opt.error`之提示,連線之中斷與失敗一律重連而主Promise不落定).
 * `test/api-callback.test.mjs`:13案(使用端四個回呼之六個站點拋錯與於回呼內關閉,於子行程執行).
 * `test/api-close-reentry.test.mjs`:7案(關閉途中之重入,名單之落定與失敗通知之間關閉).
 * `test/api-transfer.test.mjs`:32案(輸入與輸出之傳輸、保留名稱、`opt.funcs`之讀取、陣列子類別).
@@ -52,6 +53,12 @@
 * `package.json`之版本、`dist/`、`docs/`未動(發布時自動產製).
 
 ## 四、最近一次驗證
+
+### cp1602(2026-12-26)
+
+* 範圍:使用端取得名單失敗(含尚未取得時之連線失敗)而沒有可用之`opt.error`之提示(C9)、連線之中斷與失敗一律重連而主Promise不落定(C8).Node v26.15.1,wsemi 1.9.127.
+* 全套`npm test`:836案,0 failing、0 pending(新增`api-nofuncs` 46).改動檔ESLint 0錯.
+* 以改動前之`src`跑新增之案會紅;12項改動逐項改回皆使測試轉紅.
 
 ### ex1533b(2026-12-26)
 
