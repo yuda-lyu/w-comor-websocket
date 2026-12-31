@@ -23,7 +23,7 @@ import packField from './util/packField.mjs'
 
 
 //keysOpt, 全部選項名, opt.debug為true時其餘之鍵另行提示
-let keysOpt = ['url', 'token', 'open', 'close', 'error', 'reconn', 'debug', 'funLog']
+let keysOpt = ['url', 'token', 'open', 'close', 'error', 'reconn', 'maxMessageBytes', 'debug', 'funLog']
 
 
 //CLOSE_WAIT_MS, 關閉使用端時等待連線完成關閉之時限(毫秒), 逾時強制中斷
@@ -56,8 +56,8 @@ let RE_WS = /^wss?:\/\/[^/\\]/i
 function readUrl(v) {
     let s = v.trim()
 
-    //check, 去頭尾空白後不可含空白與控制字元: URL之解析會默默移除定位與換行, 所連者即為另一個名稱
-    if (/[\s\p{Cc}]/u.test(s)) {
+    //check, 去頭尾空白後任何一處含空白、控制字元或看不見之格式字元(如U+200B、U+00AD)者不收: 網址之解析會默默移除其中之定位、換行與主機內之格式字元, 所連者即為另一個名稱, 故須先判定
+    if (/[\s\p{Cc}\p{Cf}]/u.test(s)) {
         return null
     }
 
@@ -109,8 +109,8 @@ function bindFuncs(funcs, genFunc) {
 
     items.forEach(function({ name, path }) {
 
-        //check, 操作物件由Promise交出, 有名為then之函數者會被當成thenable, 使建構永不落定且該函數被自動呼叫, 故不綁定; then.x與a.then不受限
-        if (isEqual(path, ['then'])) {
+        //check, 整條路徑只有then或toJSON一段者不綁定, then.x與a.then等多段者不受限: 操作物件由Promise交出, 有名為then之函數者會被當成thenable, 使建構永不落定且該函數被自動呼叫; 有名為toJSON之函數者, 對操作物件執行JSON.stringify即送出一次呼叫
+        if (isEqual(path, ['then']) || isEqual(path, ['toJSON'])) {
             return
         }
 
@@ -167,7 +167,7 @@ function callUser(fn, ...args) {
  * 'invalid opt: must be a readable object': opt本身非一般物件(陣列、函數、類別實例等)；
  * 'invalid opt.token: must be a non-empty well-formed string': opt.token給了而無效(非字串、空字串、含孤立代理碼元者)；
  * 'invalid opt.url: must be a non-empty string': opt.url給了而無效(非字串、空字串)；
- * 'invalid opt.url: can not create a connection': opt.url無法使用(無法解析、去頭尾空白後仍含空白或控制字元、為相對網址、ws與wss以外之協定、協定後之斜線不是兩個、主機不是一個可用之名稱或位址、埠為0；見opt.url之說明)，或首次建構時下層無法建立連線(如opt.url含片段)；此類設定錯誤重試不會自癒。
+ * 'invalid opt.url: can not create a connection': opt.url無法使用(無法解析、去頭尾空白後仍含空白、控制字元或格式字元、為相對網址、ws與wss以外之協定、協定後之斜線不是兩個、主機不是一個可用之名稱或位址、埠為0；見opt.url之說明)，或首次建構時下層無法建立連線(如opt.url含片段)；此類設定錯誤重試不會自癒。
  * 連線被拒、DNS失敗、握手被拒等於連線過程失敗者不在此列，仍每次失敗重連一次，每次通知opt.error一次。
  *
  * 呼叫伺服器端函數之Promise於下列情形reject，錯誤物件之code供程式判斷:
@@ -181,16 +181,17 @@ function callUser(fn, ...args) {
  *
  * opt.open、opt.close、opt.error、opt.reconn拋錯者，其例外於下一輪事件迴圈原樣拋出(Node.js預設結束行程，瀏覽器為頁面未捕捉之錯誤)，不影響重連、取得函數名單與各呼叫之落定。
  *
- * 函數名單內不是非空字串者略過。名稱以路徑解讀(同lodash之toPath)，各層皆為一般物件('a.0'之a亦同，不是陣列)，'a.b'與'a["b"]'等同指一處者只提供其一；一個名稱可為另一名稱之前段(如user與user.group)，兩者皆可呼叫，結果與名單之次序無關。下列名稱略過而不提供，其餘照常可用，皆不通知opt.error：下層名稱與函數本身之屬性同名者(如有user時之user.name、user.length)，任一段為__proto__、constructor或prototype者(整個略過，不留下空的上層)，以及路徑只有then一段者(操作物件由Promise交出，含名為then之函數者會被當成Promise；'then.x'與'a.then'照常)。
+ * 函數名單內不是非空字串者略過。名稱以路徑解讀(同lodash之toPath)，各層皆為一般物件('a.0'之a亦同，不是陣列)，'a.b'與'a["b"]'等同指一處者只提供其一；一個名稱可為另一名稱之前段(如user與user.group)，兩者皆可呼叫，結果與名單之次序無關。下列名稱略過而不提供，其餘照常可用，皆不通知opt.error：下層名稱與函數本身之屬性同名者(如有user時之user.name、user.length)，任一段為__proto__、constructor或prototype者(整個略過，不留下空的上層)，以及路徑只有then或toJSON一段者(操作物件由Promise交出，含名為then之函數者會被當成Promise；含名為toJSON之函數者，以JSON.stringify處理該物件即送出一次呼叫；'then.x'、'a.then'與'a.toJSON'照常)。
  *
  * @param {Object} opt 輸入設定參數物件
- * @param {String} [opt.url='ws://localhost:8080'] 輸入WebSocket伺服器ws網址，須為非空字串，未給(undefined、null)取預設，給了而無效則建構所回傳之Promise reject(不改連預設網址)，須為以ws://或wss://起首(不分大小寫，斜線恰為兩個)之絕對網址，主機須為一個名稱或位址：解析後(其他語文之名稱轉為xn--形式)只含英數、-、_、.，或為方括號內之IPv6位址(如'ws://[::1]:8080')，總長不逾253、各段不逾63，故範本字串忘了代入(如'ws://${host}:8080')、以逗號列多個主機者皆不可；埠不可為0；可含路徑與既有查詢(既有之token參數會被下層w-websocket-client取代)，不得含片段(#之後有內容者，如#frag；只有尾端一個#者視為沒有片段)；去頭尾空白後任何一處不可含空白或控制字元，須以百分比編碼。不符者或下層無法以此建立連線者，建構所回傳之Promise以固定訊息reject，不重連，預設為'ws://localhost:8080'
+ * @param {String} [opt.url='ws://localhost:8080'] 輸入WebSocket伺服器ws網址，須為非空字串，未給(undefined、null)取預設，給了而無效則建構所回傳之Promise reject(不改連預設網址)，須為以ws://或wss://起首(不分大小寫，斜線恰為兩個)之絕對網址，主機須為一個名稱或位址：解析後(其他語文之名稱轉為xn--形式)只含英數、-、_、.，或為方括號內之IPv6位址(如'ws://[::1]:8080')，總長不逾253、各段不逾63，故範本字串忘了代入(如'ws://${host}:8080')、以逗號列多個主機者皆不可；埠不可為0；可含路徑與既有查詢(既有之token參數會被下層w-websocket-client取代)，不得含片段(#之後有內容者，如#frag；只有尾端一個#者視為沒有片段)；去頭尾空白後任何一處不可含空白、控制字元或格式字元(如零寬空格)，須以百分比編碼；編碼後之網址與token連同標頭逾16 KB者由伺服器端之Node.js以431拒絕而連不上，經opt.error通知。不符者或下層無法以此建立連線者，建構所回傳之Promise以固定訊息reject，不重連，預設為'ws://localhost:8080'
  * @param {String} [opt.token='*'] 輸入使用者認證用token，須為可經encodeURIComponent編碼之非空字串(含孤立之代理碼元者無法編碼)，未給(undefined、null)取預設'*'，給了而無效則建構所回傳之Promise reject；原值交由下層編碼後放入握手網址之token參數(本套件不自行編碼，以免雙重編碼)，每則訊息帶同一原值
  * @param {Function} [opt.open] 輸入監聽open函數
  * @param {Function} [opt.close] 輸入監聽close函數
  * @param {Function} [opt.error] 輸入監聽error函數
  * @param {Function} [opt.reconn] 輸入監聽reconn函數
- * @param {Boolean} [opt.debug=false] 輸入是否輸出警告: opt出現非預期輸入(含未宣告之鍵；debug、funLog兩鍵本身無效者除外，取預設而不警告)，與沒有可用之opt.error而取得函數名單失敗(含尚未取得時之連線失敗)，須恰為true才生效，預設false
+ * @param {Integer} [opt.maxMessageBytes=104857600] 輸入單則訊息(伺服器端之回覆)之接收上限(位元組)，壓縮前與壓縮後之大小皆不得超過，傳給ws之maxPayload，須為1~2147483647之整數(字串型整數亦可)，未給或給了而無效者取預設104857600(與ws之預設相同)；超過者該連線被關閉，經opt.error通知，等待回覆中之呼叫皆以W_COMOR_DISCONNECTED失敗，其後照常重連。只在Node.js有作用，瀏覽器之WebSocket沒有此設定，給了即忽略
+ * @param {Boolean} [opt.debug=false] 輸入是否輸出警告: opt出現非預期輸入(含未宣告之鍵；debug、funLog兩鍵本身無效者除外，取預設而不警告)，與沒有可用之opt.error而取得函數名單失敗(含尚未取得時之連線失敗)，每個行程對同一選項各一次，須恰為true才生效，預設false
  * @param {Function} [opt.funLog] 輸入警告輸出函數，格式為(msg, { fn, reason, key })=>{}，未給則用console.warn
  * @returns {Promise} 回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果；opt、opt.token、opt.url無效或首次建構時網址無法建立連線時以Error reject(見上)。所回傳之Promise帶有close函數：無輸入，回傳Promise(只會resolve)，重複呼叫(含於回呼內與關閉途中呼叫者)回同一個Promise；呼叫後停止重連並關閉連線，至多等2秒，仍未關閉者於Node.js強制中斷；瀏覽器不能強制中斷，2秒後逕行resolve，連線由瀏覽器自行結束；不再通知任何回呼，尚未落定之建構Promise維持不落定。.then()所回傳之新Promise不帶close，須保留原Promise
  * @example
@@ -341,6 +342,10 @@ function WComorWebsocketClient(opt) {
     let fClose = rd('close', null, isfun, 'a function', 'none')
     let fError = rd('error', null, isfun, 'a function', 'none')
     let fReconn = rd('reconn', null, isfun, 'a function', 'none')
+
+
+    //maxMessageBytes, 單則訊息之接收上限, 範圍與無效者之處置同伺服器端之同名選項
+    let maxMessageBytes = rd.int('maxMessageBytes', 104857600, { min: 1, max: 2147483647 }, 'an integer from 1 to 2147483647')
 
 
     //notifyNoFuncs, 取得函數名單失敗之唯一出口: 通知opt.error, 沒有可用者則於opt.debug為true時警告, 每個行程一次(由rd.warn去除重複), 訊息為固定詞彙; 已關閉者皆不做
@@ -597,6 +602,7 @@ function WComorWebsocketClient(opt) {
             close: onClose,
             message: onMessage,
             error: onError,
+            wsOptions: { maxPayload: maxMessageBytes }, //只在Node端有作用, 瀏覽器端由下層忽略
         }
 
         //WebSocket

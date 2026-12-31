@@ -1,5 +1,5 @@
 //api層: 本套件使用者端(於本程序內建立, 只連127.0.0.1之夾具伺服器或子行程伺服器)之連線設定、呼叫落定、重連與函數綁定
-//案名前綴對應規則帳本(sgud/rule/rulebook.md): 〈C1〉連線設定 〈C2〉呼叫必落定 〈C3〉重連 〈C4〉函數綁定 〈C5〉回呼 〈C6〉與本套件伺服器之端對端
+//案名前綴對應規則帳本(sgud/rule/rulebook_client.md): 〈C1〉連線設定 〈C2〉呼叫必落定 〈C3〉重連 〈C4〉函數綁定 〈C5〉回呼 〈C6〉與本套件伺服器之端對端
 //本檔各案不呼叫使用者端之close()(關閉之各案見api-client-close.test.mjs): 每個測試結束時由trackReconn清除其1秒重連計時器並暫停排程, 夾具伺服器隨之關閉, 使行程能自然結束
 import os from 'os'
 import assert from 'assert'
@@ -519,8 +519,8 @@ describe('api-client', function() {
             //協定後之斜線不是兩個
             'ws:srv:1', 'ws:/srv:1', 'ws:///srv:1', 'ws:///api', 'ws:////srv', 'wss:///srv', 'ws:\\\\srv:1', 'ws:/\\srv:1', 'ws://\\srv:1', 'ws:/\t/srv:1', 'ws://\t/srv:1',
 
-            //去頭尾空白後任何一處含空白或控制字元: 各處各一
-            ...[' ', '\t', '\n', '\r', '\v', '\f', '\u00a0', '\u2028', '\u3000', '\ufeff', '\0', '\x01', '\x1f', '\x7f', '\x85', '\x9f'].flatMap((v) => [`w${v}s://srv:1`, `ws:/${v}/srv:1`, `ws://${v}srv:1`, `ws://s${v}rv:1`, `ws://srv${v}:1`, `ws://srv:${v}1`, `ws://srv:1${v}/`, `ws://u${v}:p@srv:1`, `ws://srv:1/a${v}b`, `ws://srv:1/?a${v}b`, `ws://[::${v}1]:1`]),
+            //去頭尾空白後任何一處含空白、控制字元或格式字元: 各處各一
+            ...[' ', '\t', '\n', '\r', '\v', '\f', '\u00a0', '\u2028', '\u3000', '\ufeff', '\0', '\x01', '\x1f', '\x7f', '\x85', '\x9f', '\u200b', '\u00ad', '\u2060', '\u200d', '\u202e'].flatMap((v) => [`w${v}s://srv:1`, `ws:/${v}/srv:1`, `ws://${v}srv:1`, `ws://s${v}rv:1`, `ws://srv${v}:1`, `ws://srv:${v}1`, `ws://srv:1${v}/`, `ws://u${v}:p@srv:1`, `ws://srv:1/a${v}b`, `ws://srv:1/?a${v}b`, `ws://[::${v}1]:1`]),
 
             //主機含不收之字元: 起首、中段、結尾
             ...['{', '}', '"', '\'', '`', ';', '!', '$', '&', '(', ')', '*', ',', '=', '~', '+'].flatMap((v) => [`ws://${v}srv:1`, `wss://s${v}rv:1`, `ws://srv${v}:1`]),
@@ -558,7 +558,7 @@ describe('api-client', function() {
                     assert.deepStrictEqual(r.rows.slice(0, accepted.length).map(({ url, opened, err }) => ({ url, opened, err })), expected)
                 })
 
-                it(`${refused.length}種不可用之網址(協定、斜線數、空白與控制字元、主機之字元與長度、埠0、無法解析): 建構所回傳之Promise以固定訊息reject, 不連線、不起計時器、不讀其餘之鍵`, function() {
+                it(`${refused.length}種不可用之網址(協定、斜線數、空白與控制字元及格式字元、主機之字元與長度、埠0、無法解析): 建構所回傳之Promise以固定訊息reject, 不連線、不起計時器、不讀其餘之鍵`, function() {
                     let expected = refused.map(function(url) {
                         return { url, opened: [], err: MSG, timers: 0, reads: [] }
                     })
@@ -1076,6 +1076,29 @@ describe('api-client', function() {
             assert.strictEqual(f.requests.length, 2)
         })
 
+        it('重連後於opt.open內呼叫先前取得之函數即成功, 不待重新取得名單', async function() {
+            let f = await serve({
+                f: function(wsc, msg) {
+                    reply(wsc, msg, { output: 'alive' })
+                },
+            })
+            let wo = null
+            let opens = 0
+            let st = null
+            let open = function() {
+                opens++
+                if (opens === 2) {
+                    st = settle(wo.f(null))
+                }
+            }
+            wo = (await connect(f.url, { open })).wo
+            f.terminateAll()
+            await waitUntil(function() {
+                return st !== null
+            }, 'open again', 8000)
+            assert.strictEqual((await st).value, 'alive')
+        })
+
         it('連不上伺服器: 每約1秒重試, 通知error與close與reconn; 伺服器上線後連線成功並取得函數', async function() {
             let port = await freePort()
             let rec = { open: [], close: [], error: [], reconn: [] }
@@ -1527,6 +1550,8 @@ describe('api-client', function() {
                 ['then不提供, then.x與a.then照常', ['then', 'then.x', 'a.then', 'ok'], [null, 'then.x', 'a.then', 'ok']],
                 ['then之其他寫法亦不提供', ['["then"]', '[then]', 'then.x', 'ok'], [null, null, 'then.x', 'ok']],
                 ['只有then', ['then'], [null]],
+                ['toJSON之各種寫法皆不提供, toJSON.x與a.toJSON照常', ['toJSON', '["toJSON"]', 'toJSON.x', 'a.toJSON'], [null, null, 'toJSON.x', 'a.toJSON']],
+                ['只有toJSON', ['toJSON'], [null]],
                 ['一段之內含點號者, 與同形之兩段名稱為不同處', ['x.y', '["x.y"].z', 'ok'], ['x.y', '["x.y"].z', 'ok']],
             ]
             for (let [title, names, runs] of nameRows) {
@@ -1545,6 +1570,14 @@ describe('api-client', function() {
                     assert.strictEqual(shapes.size, 1, [...shapes].join('\n')) //整個操作物件之形狀亦相同
                 })
             }
+
+            it('對操作物件執行JSON.stringify不送出呼叫, 伺服端有名為toJSON之函數者亦同', async function() {
+                await bindNames(mirror.Client, ['toJSON', 'a.b', 'ok'], async function({ wo, called }) {
+                    assert.strictEqual(JSON.stringify(wo), '{"a":{}}')
+                    assert.strictEqual(await wo.ok(null), 'ok')
+                    assert.deepStrictEqual(called, ['ok'])
+                })
+            })
 
             it('各層皆為一般物件(下層為數字者亦同)', async function() {
                 await bindNames(mirror.Client, ['a.0', 'b.c.1'], async function({ wo }) {

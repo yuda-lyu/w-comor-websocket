@@ -28,3 +28,5 @@
 | 2026-12-26 | 自有套件 | wsemi、w-comor-* 同系列 | #22 承接 #20:`packField(base, key, v)`(值只序列化一次,無法傳輸者回`null`)、`packReply(_id, reply)`、`genClose(closeCore)`(先記下Promise再執行,重入得同一個)現於同族四套件之`src/util/`為逐字相同之同一份,`bindFuncs`、`callUser`、`notify`亦同;`packField`與`genClose`不含本族專屬之規則,建議收入`wsemi`,其餘待評估共用套件時一併抽出. | `src/util/`;`test/unit-util.test.mjs`;本輪以腳本逐字比對四套件之結果 |
 | 2026-12-26 | 全域技能 | role-coder-for-test | #23 建議於紅綠驗證之段落補兩點:①以矩陣盤查缺陷者,先在改前版得到不良之格,才採信改後版之0;改前版亦為0時先查矩陣是否少了軸;②同一項服務有兩種以上之掛載或啟動方式者,同一張矩陣須對每種方式各跑一次. | `sgud/exp/experience.md`〈組包、重入關閉與名單之來源〉;本輪之盤查記錄 |
 | 2026-12-26 | 全域技能 | role-coder-for-test | #24 建議於夾具寫法補一則:以`events.once(emitter, 'close')`等連線關閉時,該連線若先發出`error`,所得之Promise會被拒絕;只要等到關閉者須自行以`on`掛監聽. | 本輪一案因連線重設而誤紅 |
+| 2027-01-01 | 自有套件 | w-comor-mqtt、w-comor-socketio | #25 使用端之單則訊息接收上限只有本套件有選項:mqtt 之 WebSocket 為下層預設 100 MiB、TCP 沒有上限,socketio 之 WebSocket 可由 `ioSettings.maxPayload` 指定、長輪詢沒有上限.是否補同名選項待裁示 | 各套件 README 之〈限制〉;`sgud/rule/rulebook_client.md` C10 |
+| 2027-01-01 | 自有套件 | (處置,承接 #25) | 只寫文件,有使用端需求時再補同名選項 | 主控 2027-01-01 |

@@ -1,6 +1,6 @@
 //api層: 本套件伺服器之驗證判定、檢查函數之時限、未設驗證之提示、監聽位址、非升級請求、診斷出口與回覆之形狀
 //各案之伺服器建立於同一個子行程內(只綁127.0.0.1), 該子行程於全部案例後仍在執行且以離開碼0結束, 即為遠端輸入不使行程結束之證據
-//案名前綴對應規則帳本(sgud/rule/rulebook.md): 〈W2〉函數結果與失敗之回覆 〈W3〉驗證 〈W4〉函數清單依token 〈W6〉監聽位址 〈W7〉port 〈W8〉opt讀取 〈W9〉接收上限 〈W10〉關閉 〈W11〉非升級請求 〈WR〉診斷出口
+//案名前綴對應規則帳本(sgud/rule/rulebook_server.md): 〈W2〉函數結果與失敗之回覆 〈W3〉驗證 〈W4〉函數清單依token 〈W6〉監聽位址 〈W7〉port 〈W8〉opt讀取 〈W9〉接收上限 〈W10〉關閉 〈W11〉非升級請求 〈WR〉診斷出口
 import assert from 'assert/strict'
 import net from 'net'
 import { startPool, startChild, openWs, openNet, tryOpenWs, frame, killAll, HOST, waitUntil } from './tools/comorWsTools.mjs'

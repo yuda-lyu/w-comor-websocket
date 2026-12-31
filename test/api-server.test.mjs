@@ -1,5 +1,5 @@
 //api層: 本套件伺服器(於子行程啟動, 只綁127.0.0.1)對遠端輸入之處置; 遠端輸入若使行程結束, 子行程之離開碼與其後另一條連線之呼叫即為證據
-//案名前綴對應規則帳本(sgud/rule/rulebook.md): 〈W1〉遠端輸入不使行程結束 〈W2〉函數結果與失敗之回覆 〈W3〉驗證 〈W4〉函數清單依token 〈W5〉固定詞彙 〈W6〉連線設定 〈W7〉port 〈W8〉opt讀取 〈W9〉接收上限 〈WR〉執行期失敗之回報 〈REG〉合法呼叫不變
+//案名前綴對應規則帳本(sgud/rule/rulebook_server.md): 〈W1〉遠端輸入不使行程結束 〈W2〉函數結果與失敗之回覆 〈W3〉驗證 〈W4〉函數清單依token 〈W5〉固定詞彙 〈W6〉連線設定 〈W7〉port 〈W8〉opt讀取 〈W9〉接收上限 〈WR〉執行期失敗之回報 〈REG〉合法呼叫不變
 import assert from 'assert'
 import zlib from 'zlib'
 import { startChild, openWs, tryOpenWs, openNet, frame, occupy, killAll, isGone, wait, waitUntil } from './tools/comorWsTools.mjs'

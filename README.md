@@ -25,7 +25,7 @@ A websocket communicator in nodejs and browser. Mapping functions from nodejs to
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WComorWebsocketClient | opt, [opt.url], [opt.token], [opt.open], [opt.close], [opt.error], [opt.reconn], [opt.debug], [opt.funLog] | 建立WebSocket使用者(Node.js與Browser)端物件 |
+| WComorWebsocketClient | opt, [opt.url], [opt.token], [opt.open], [opt.close], [opt.error], [opt.reconn], [opt.maxMessageBytes], [opt.debug], [opt.funLog] | 建立WebSocket使用者(Node.js與Browser)端物件 |
 | WComorWebsocketServer | [opt], [opt.port], [opt.host], [opt.authenticate], [opt.filterFuncs], [opt.checkTimeoutMs], [opt.funcs], [opt.onClientChange], [opt.maxMessageBytes], [opt.debug], [opt.funLog], [opt.logDetail] | 建立WebSocket伺服器 |
 
 <!-- wpt:api:end -->
@@ -36,6 +36,8 @@ A websocket communicator in nodejs and browser. Mapping functions from nodejs to
 * `w-comor-websocket-client`: for nodejs and browser client
 
 ## Installation
+
+Node.js 24 or later is required for the server and for the client in Node.js.
 
 ### Using npm(ES6 module):
 ```alias
@@ -322,12 +324,15 @@ await srv.close()
 - 取得函數名單失敗(連上後驗證不通過,`opt.filterFuncs`失敗,回覆不是名單)者,該Promise同樣不落定,待該連線中斷而重連後才再取一次
 - 失敗之原因只經`opt.error`通知.沒有可用之`opt.error`(未給或非函數)而取得函數名單失敗或連線失敗(含握手被拒)者,於`opt.debug: true`時警告一次(每個行程一次,不含原因);未給`opt.error`又未開`opt.debug`者看不出原因.已取得函數名單後之重連失敗不警告,請給`opt.error`
 
-### 使用端之`opt.url`
+### 使用端之`opt.url`與接收上限
 
 - 須為`ws://`或`wss://`起首之完整網址(協定不分大小寫,斜線恰為兩個),可含路徑與查詢,不得含片段(`#`之後有內容者;只有尾端一個`#`者視為沒有片段)
 - 主機須為一個名稱或位址:只含英數,`-`,`_`,`.`,總長不逾253,各段不逾63;其他語文之名稱先轉為`xn--`形式再判斷;IPv6位址以方括號書寫,如`ws://[::1]:8080`
 - 埠不可為`0`
-- 頭尾空白會先去除,其餘任何一處不可含空白或控制字元(含定位與換行),須以百分比編碼
+- 頭尾空白會先去除,其餘任何一處不可含空白、控制字元(含定位與換行)或格式字元(如零寬空格),須以百分比編碼
+- token與網址放在握手之請求列,編碼後連同標頭逾16 KB者由Node.js之HTTP伺服器以431拒絕而連不上:`opt.error`收到其通知,其後照常每約1秒重試
+- token由本套件之使用端編碼.自寫之使用端或舊版而未編碼者,含`&`、`%`、`#`、空白或換行之token無法原樣送達,須以`encodeURIComponent`編碼後放入網址參數`token`
+- `opt.maxMessageBytes`(預設104857600,1至2147483647之整數,無效者取預設):接收單則訊息之上限(位元組),壓縮前與壓縮後之大小皆不得超過.超過者該連線中斷並通知`opt.error`,等待中之呼叫以`W_COMOR_DISCONNECTED`失敗,其後照常重連.只於Node.js有作用,瀏覽器之WebSocket沒有此設定
 - 不符者建構所回傳之Promise以`Error('invalid opt.url: can not create a connection')`reject,不連線亦不重試,例如範本字串忘了代入之`'ws://${host}:8080'`
 
 ### 函數名稱
@@ -336,7 +341,7 @@ await srv.close()
 - 一個名稱可為另一名稱之前段(如`user`與`user.group`),使用端兩者皆可呼叫;結果與`opt.funcs`內之次序無關
 - 下列名稱略過而無法呼叫,其餘照常可用:下層名稱與函數本身之屬性同名者(如有`user`時之`user.name`,`user.length`),任一段為`__proto__`,`constructor`或`prototype`者(整個略過,不留下空的上層)
 - `getFuncs`為保留名稱(使用端以此取得函數名單):`opt.funcs`內有此名稱之函數時不列入名單,啟動時提示一次,其餘函數照常
-- 勿取名為`then`(含`["then"]`等同一路徑之寫法):使用端之操作物件由Promise交出,含名為`then`之函數者會被當成Promise,故使用端不提供該名稱;`then.x`與`a.then`不受限
+- 函數名稱勿取為`then`或`toJSON`(含`["then"]`等同一路徑之寫法),使用端略過這兩個名稱而無法呼叫:使用端之操作物件由Promise交出,含名為`then`之函數者會被當成Promise;含名為`toJSON`之函數者,以`JSON.stringify`處理該物件即送出一次呼叫.`then.x`、`a.then`、`a.toJSON`可用
 
 ### 伺服端之選項
 
@@ -347,12 +352,25 @@ await srv.close()
 - `opt.port`(預設8080):`0`為由作業系統配一個空閒埠,實際埠取自回傳之`port`;`opt.onClientChange`之第2引數為所給之原物件,其`port`仍為`0`
 - `opt.maxMessageBytes`(預設104857600):單則訊息之接收上限(位元組),壓縮前與壓縮後之大小皆不得超過,對外服務建議依實際需要調小
 - `opt.funcs`:須為一般物件,其餘(如類別實例、陣列)視為未給;無法讀取者(存取器拋錯、已撤銷之`Proxy`)拒絕啟動
+- 函數名單與各函數於建立伺服端時取一次,其後增加、刪除或改寫`opt.funcs`之成員者,不影響已建立之伺服端;要更換請關閉後重新建立
 - `opt.funLog`:提示與執行期失敗之輸出函數.執行期失敗之格式為`(msg, { fn, reason, errType, errCode }, err)`,前兩個引數不含錯誤訊息,`errCode`只在已知之代碼時才有,`err`為遮蔽憑證後之錯誤;啟動時之提示(`noAuthenticate`、`reservedName`)為`(msg, { fn, reason })`,沒有第3引數.未給者以`console.warn`輸出前兩個引數;此時`opt.logDetail: true`(預設`false`)改以遮蔽憑證後之錯誤作為第2引數,供除錯用
-- `opt.debug: true`(使用端亦同):給了而無效因而改用預設之選項各警告一次;`debug`、`funLog`、`logDetail`三者本身無效者除外
+- `opt.debug: true`(使用端亦同):給了而無效因而改用預設之選項,每個行程對同一選項各警告一次;`debug`、`funLog`、`logDetail`三者本身無效者除外
 
 ### 輸入與結果之傳輸
+- 輸入與結果皆依`JSON.stringify`之規則以JSON傳輸,下列之值於收到時與給出時不同:
 
-- 以JSON傳輸.無法傳輸者有兩種:無法序列化(如`BigInt`、循環參照、`toJSON`拋錯),或序列化後消失(函數、類別、`Symbol`、`toJSON`回傳`undefined`者);皆使該次呼叫reject,見下表
+| 給出之值 | 收到之值 |
+| --- | --- |
+| 物件內為`undefined`、函數、類別或`Symbol`之成員 | 沒有該鍵 |
+| 陣列內之`undefined`、函數、類別或`Symbol` | `null` |
+| `NaN`、`Infinity`、`-Infinity` | `null` |
+| `-0` | `0` |
+| `Date` | ISO 8601格式之字串;無效之日期為`null` |
+| `Map`、`Set`、`RegExp`、`Error` | `{}`(內容與錯誤訊息皆不傳,請先轉為一般物件、陣列或字串) |
+| 有`toJSON`之物件 | 其`toJSON`之回傳值 |
+
+- 只有整個值無法表示者該次呼叫才失敗:值本身為函數、類別、`Symbol`或其`toJSON`回傳`undefined`,或任何一層有`BigInt`、循環參照、拋錯之`toJSON`
+- 輸入無法傳輸者不送出,該次呼叫以`W_COMOR_INVALID_INPUT`失敗;結果無法傳輸者以`W_COMOR_REMOTE_ERROR`失敗,訊息為`can not serialize output`
 - 輸入為`undefined`與未給者以`null`傳輸;函數回傳`undefined`者,呼叫resolve為`undefined`
 - 自寫伺服端者:回覆須帶與請求相同之`_id`,其`output`為結果,沒有正常完成者另帶`reject: true`;對函數名稱`getFuncs`之回覆,其`output`須為`{ sys: 'sys', funcs: 名稱陣列 }`,其他形狀視為取得名單失敗.未經要求而送來之名單不採用
 
@@ -368,6 +386,16 @@ await srv.close()
 | `W_COMOR_CLOSED` | 已呼叫使用端之`close()`,含關閉時正在等待回覆者 |
 
 ## Breaking changes
+### 晚於1.1.79
+
+| 項目 | 現在之行為 | 升級時須做 |
+| --- | --- | --- |
+| 建立伺服端後增加、刪除或改寫`opt.funcs`之成員 | 不影響已建立之伺服端:名單與各函數於建立時取一次 | 要更換者關閉後重新建立 |
+| 名為`toJSON`之函數(使用端) | 略過該名稱,其餘照常可用;`a.toJSON`不受限 | 伺服端之函數改名 |
+| 使用端`opt.url`內含格式字元者,如零寬空格 | 建構所回傳之Promise以`Error('invalid opt.url: can not create a connection')`reject,不連線 | 移除,或以百分比編碼 |
+
+* 新增:使用端`opt.maxMessageBytes`(接收單則訊息之上限,只於Node.js有作用),預設與原來相同,見〈使用端之`opt.url`與接收上限〉.
+
 ### 晚於1.1.77(沒有破壞性變更)
 
 * 新增:使用端取得函數名單失敗(含尚未取得時之連線失敗)而沒有可用之`opt.error`(未給或非函數)者,於`opt.debug: true`時以固定訊息警告一次(`opt.funLog`或`console.warn`,每個行程一次,不含原因).
@@ -385,7 +413,7 @@ await srv.close()
 | `opt.filterFuncs`拋錯,reject,回傳非陣列 | 其錯誤文字,名稱與代碼送到使用端 | 使用端之呼叫一律以`can not filter functions`拒絕,不執行函數,原因只交伺服端之`opt.funLog` | 不在使用端讀取其原因 |
 | 使用端`opt.url`給了而無效(空字串,非字串) | 改連預設之`ws://localhost:8080` | 建構所回傳之Promise以`Error('invalid opt.url: must be a non-empty string')`reject,不建立連線;未給(`undefined`,`null`)仍取預設 | 給有效之網址或不給,並接住reject |
 | 使用端`opt.url`之協定不是`ws`與`wss` | `http://`與`https://`當成`ws://`與`wss://`連線;`ws+unix:`於Node.js連到本機socket | 建構所回傳之Promise以`Error('invalid opt.url: can not create a connection')`reject,不連線 | 改寫為`ws://`或`wss://` |
-| 使用端`opt.url`之主機不是一個可用之名稱或位址(如範本字串忘了代入之`'ws://${host}:8080'`,以逗號列多個主機,總長逾253,某段逾63),或埠為`0` | 照樣連線,失敗後每約1秒重試,建構所回傳之Promise不落定 | 以同一錯誤reject,不連線亦不重試 | 寫一個主機與實際之埠.主機可用之字元見〈使用端之`opt.url`〉 |
+| 使用端`opt.url`之主機不是一個可用之名稱或位址(如範本字串忘了代入之`'ws://${host}:8080'`,以逗號列多個主機,總長逾253,某段逾63),或埠為`0` | 照樣連線,失敗後每約1秒重試,建構所回傳之Promise不落定 | 以同一錯誤reject,不連線亦不重試 | 寫一個主機與實際之埠.主機可用之字元見〈使用端之`opt.url`與接收上限〉 |
 | 使用端`opt.url`於協定後之斜線不是兩個(如`ws:/host`,`ws:///host`,以反斜線書寫) | 依URL之解析規則連往其後第一段所寫之主機 | 以同一錯誤reject,不連線 | 改寫為兩個斜線 |
 | 使用端`opt.url`內含空白或控制字元者,如定位、換行 | 定位與換行會被移除後連線 | 以同一錯誤reject,不連線;頭尾之空白仍先去除 | 以百分比編碼(如`%20`),並確認由設定讀到之網址沒有斷行 |
 | 輸入為函數,類別,`Symbol`,或`toJSON`回傳`undefined`之物件(使用端) | 照樣送出而不含輸入,伺服端之函數以`undefined`執行 | 該次呼叫以`W_COMOR_INVALID_INPUT`,`can not serialize input`reject,不送出;`undefined`與未給輸入者仍以`null`送出 | 給JSON可傳輸之值 |

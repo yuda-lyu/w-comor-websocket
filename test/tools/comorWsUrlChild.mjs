@@ -131,10 +131,10 @@ function genRand() {
 }
 
 
-//isGood, 該網址是否應開啟連線: 空白與控制字元(頭尾空白除外)、協定後之斜線由原字串判斷(URL之解析會略去定位與換行, 亦不計較斜線數), 其餘以URL解析後逐項判斷
+//isGood, 該網址是否應開啟連線: 空白、控制字元與格式字元(頭尾空白除外)、協定後之斜線由原字串判斷(URL之解析會略去定位、換行與主機內之格式字元, 亦不計較斜線數), 其餘以URL解析後逐項判斷
 function isGood(url, u) {
     url = url.trim()
-    if (Array.from(url).some((c) => c < '!' || (c > '~' && c < '\u00a1') || c.trim() === '')) {
+    if (Array.from(url).some((c) => c < '!' || (c > '~' && c < '\u00a1') || c.trim() === '' || /\p{Cf}/u.test(c))) {
         return false
     }
     if (u === null || !['ws:', 'wss:'].includes(u.protocol) || u.port === '0' || u.hash !== '') {

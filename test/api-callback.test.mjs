@@ -1,5 +1,5 @@
 //api層: 使用端之回呼(open、close、error、reconn)拋錯, 與於回呼內關閉
-//規則帳本(sgud/rule/rulebook.md)〈C5〉〈C7〉
+//規則帳本(sgud/rule/rulebook_client.md)〈C5〉〈C7〉
 import assert from 'assert/strict'
 import { runChild } from './tools/comorWsTools.mjs'
 

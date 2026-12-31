@@ -1,5 +1,5 @@
 //api層: 尚未取得函數名單之使用者端: 取得名單失敗而沒有可用之opt.error時之警告, 與其間建構之Promise不落定
-//案名前綴對應規則帳本(sgud/rule/rulebook.md): 〈C8〉連線永久終止時主Promise之落定 〈C9〉沒有可用之opt.error而取得名單失敗者之提示
+//案名前綴對應規則帳本(sgud/rule/rulebook_client.md): 〈C8〉連線永久終止時主Promise之落定 〈C9〉沒有可用之opt.error而取得名單失敗者之提示
 import assert from 'assert/strict'
 import WebSocket from 'ws'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
@@ -97,6 +97,8 @@ describe('api-nofuncs', function() {
             console.warn = (...args) => got.push(args)
             try {
                 await failTimes({ debug: true }, 2)
+                assert.deepEqual(got, [[NO_LIST[0]]])
+                getOptReader.resetWarned() //未重設者, 其後不輸出只因警告已給過一次
                 await failTimes({}, 1)
             }
             finally {

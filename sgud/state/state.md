@@ -11,12 +11,17 @@
 | 伺服端:依token之函數清單,取得失敗回固定訊息;四則固定詞彙錯誤訊息;回覆只含`_id`、`output`、`reject`,凡函數沒有正常完成者皆帶`reject: true`;檢查函數與被呼叫函數之結果為陣列子類別者照常(晚於1.1.76) | 已做到 | W3、W6、W7 | 〈W2〉〈W4〉〈W5〉 |
 | 伺服端:函數丟出或拒絕之值經wsemi `cvErr`回覆;回傳值只序列化一次,無法傳輸者與序列化後消失者回`can not serialize output`拒絕;請求之`_id`無法再序列化者回不帶`_id`之同一訊息(晚於1.1.76) | 已做到 | W3 | `test/api-server.test.mjs`〈W2〉、`test/api-client.test.mjs`〈C6〉、`test/api-transfer.test.mjs`、`test/unit-util.test.mjs` |
 | 伺服端:`getFuncs`為保留名稱,`opt.funcs`有同名者不列入名單、不執行,啟動時提示一次(晚於1.1.76) | 已做到 | W8 | `test/api-transfer.test.mjs` |
+| 伺服端:函數名單與函數本體於建立時取一次,其後增刪改`opt.funcs`不影響已建立之服務,`this`為所給之`opt.funcs`(晚於1.1.79) | 已做到 | W12 | `test/api-funcs.test.mjs` |
+| 使用端:單則訊息之接收上限`opt.maxMessageBytes`(預設104857600,只於Node.js有作用)(晚於1.1.79) | 已做到 | C10 | `test/api-client-limit.test.mjs`〈C10〉 |
+| 使用端:`opt.error`與各呼叫之錯誤不含token與網址所帶之憑證 | 已做到 | C11 | `test/api-client-limit.test.mjs`〈C11〉 |
+| 輸入與結果經傳輸後成為何值(README之表) | 已做到 | C2、W3 | `test/api-json.test.mjs` |
+| 相依宣告與實際載入一致 | 已做到 | 五 | `test/unit-deps.test.mjs` |
 | 伺服端:建構回傳Promise(`{ port, close }`,`opt`無效與啟動失敗皆reject)、`opt.host`、`opt.port`為`0`、`opt.funcs`以一般物件判(含模組命名空間;讀不到或列舉即拋錯者拒絕啟動)、只讀不寫回、握手token之取得與解碼(路徑以`//`起首者亦同)(晚於1.1.76) | 已做到 | W8 | 〈W6〉〈W7〉〈W8〉、`test/api-transfer.test.mjs` |
 | 伺服端:接收上限`opt.maxMessageBytes`(預設104857600,上界2147483647;壓縮前與壓縮後之大小皆不得超過);非升級請求回426並關閉,不收本體(晚於1.1.76) | 已做到 | W9、W11 | 〈W9〉〈W11〉 |
 | 伺服端:`close()`(埠已釋放且`onClientChange`皆已呼叫才resolve;重複呼叫與於`onClientChange`內呼叫皆得同一個Promise)(晚於1.1.76) | 已做到 | W10 | `test/api-server-access.test.mjs`〈W10〉、`test/api-close-reentry.test.mjs`、`test/unit-util.test.mjs` |
-| 使用端:`opt.url`/`opt.token`之讀取與握手/逐則使用(預設值、不寫回;token傳原值、編碼與網址組裝由下層負責;`url`可含路徑與既有查詢;`token`、`url`給了而無效或`opt`非一般物件即reject,不建立連線;`url`只解析一次,去頭尾空白後不可含空白或控制字元,只收`ws`與`wss`且斜線恰為兩個,尾端一個`#`視為沒有片段,斜線數、主機之字元與長度、埠`0`不符者及首次建構即遇下層無法建立連線(含片段)者,以固定訊息`invalid opt.url: can not create a connection`reject且不重連;IPv6主機可用)(協定與主機之檢查晚於1.1.76) | 已做到(下層相依`w-websocket-client ^1.0.120`) | C1、C3 | `test/api-client.test.mjs`〈C1〉〈C3〉〈C6〉、`test/api-client-close.test.mjs`〈C1〉 |
+| 使用端:`opt.url`/`opt.token`之讀取與握手/逐則使用(預設值、不寫回;token傳原值、編碼與網址組裝由下層負責;`url`可含路徑與既有查詢;`token`、`url`給了而無效或`opt`非一般物件即reject,不建立連線;`url`只解析一次,去頭尾空白後不可含空白、控制字元或格式字元(後者晚於1.1.79),只收`ws`與`wss`且斜線恰為兩個,尾端一個`#`視為沒有片段,斜線數、主機之字元與長度、埠`0`不符者及首次建構即遇下層無法建立連線(含片段)者,以固定訊息`invalid opt.url: can not create a connection`reject且不重連;IPv6主機可用)(協定與主機之檢查晚於1.1.76) | 已做到(下層相依`w-websocket-client ^1.0.120`) | C1、C3 | `test/api-client.test.mjs`〈C1〉〈C3〉〈C6〉、`test/api-client-close.test.mjs`〈C1〉 |
 | 使用端:每次呼叫必定落定(`W_COMOR_INVALID_INPUT`、`W_COMOR_DISCONNECTED`、`W_COMOR_REMOTE_ERROR`〔含被拒與找不到函數〕、`W_COMOR_CLOSED`;假值輸出;清除監聽與待回覆登記;序列化途中關閉者以`W_COMOR_CLOSED`拒絕;輸入只序列化一次,序列化後消失者亦以`W_COMOR_INVALID_INPUT`拒絕而不送出);收到之訊息以型別判定,可於Web Worker內使用 | 已做到 | C2 | 〈C2〉、`test/api-transfer.test.mjs` |
-| 使用端:函數名單之綁定(名稱以路徑解讀,結果與名單次序無關,各層為一般物件;不提供之名稱整個略過,不留下空的上層,亦不影響其餘;只採自己所送`getFuncs`之回覆;與同族套件同一份`bindFuncs`)(晚於1.1.76) | 已做到 | C4 | `test/api-client.test.mjs`〈C4〉 |
+| 使用端:函數名單之綁定(名稱以路徑解讀,結果與名單次序無關,各層為一般物件;不提供之名稱(含`then`與`toJSON`,後者晚於1.1.79)整個略過,不留下空的上層,亦不影響其餘;只採自己所送`getFuncs`之回覆;與同族套件同一份`bindFuncs`)(晚於1.1.76) | 已做到 | C4 | `test/api-client.test.mjs`〈C4〉 |
 | 使用端:重連(固定1秒;一次連線失敗只重連一次,重連只掛在`onClose`;連線被拒、DNS失敗、握手被拒等走`error`與`close`事件者每次失敗重連一次,首次建構即遇之設定錯誤不重連);四個回呼拋錯者例外照樣浮現而不打斷重連、取名單與各呼叫之落定(晚於1.1.76) | 已做到 | C3、C5 | 〈C3〉〈C5〉、`test/api-callback.test.mjs` |
 | 使用端:`close()`,其後不再通知任何回呼(事件派送途中才關閉者亦同),重複呼叫與關閉途中之重入皆得同一個Promise;取得函數名單失敗每條連線通知`opt.error`一次(晚於1.1.76),沒有可用之`opt.error`者(含尚未取得名單時之連線失敗)於`debug`為`true`時每個行程提示一次(晚於1.1.77) | 已做到 | C5、C7、C9 | `test/api-client-close.test.mjs`〈C5〉〈C7〉、`test/api-nofuncs.test.mjs`、`test/api-close-reentry.test.mjs`、`test/api-callback.test.mjs` |
 | 使用端與伺服器之端對端、新舊互通 | 已做到 | 三 | `test/api-client.test.mjs`〈C6〉、`test/api-compat.test.mjs` |
@@ -31,7 +36,11 @@
 * `test/api-transfer.test.mjs`:32案(輸入與輸出之傳輸、保留名稱、`opt.funcs`之讀取、陣列子類別).
 * `test/unit-util.test.mjs`:11案(`src/util/`四個函數).
 * `test/api-client-close.test.mjs`:53案(使用端關閉、`opt.url`拒收、名單失敗通知、被拒之表達).
-* `test/api-client.test.mjs`:237案(特殊字元token之案須下層`w-websocket-client`新版,現行相依即是;IPv6實際連線1案,本機沒有`::1`者略過).
+* `test/api-client-limit.test.mjs`:8案(使用端之接收上限、非ASCII之路徑與查詢、握手得431、連線錯誤不含憑證).
+* `test/api-funcs.test.mjs`:6案(`opt.funcs`於建立時取一次、名單之交集).
+* `test/api-json.test.mjs`:10案(各種值經傳輸後成為何值,同README之表).
+* `test/unit-deps.test.mjs`:3案(`src/`載入之外部套件與`dependencies`一致).
+* `test/api-client.test.mjs`:241案(特殊字元token之案須下層`w-websocket-client`新版,現行相依即是;IPv6實際連線1案,本機沒有`::1`者略過).
 * `test/api-compat.test.mjs`:14案(合法呼叫之新舊互通,以環境變數`CW_CLIENT_SRC`、`CW_SERVER_SRC`切換版本;舊版使用端固定連`ws://localhost:8080`且token恆為`*`,故以`CW_CLIENT_SRC`換成舊使用端時伺服器綁8080,三案依token之案略過,見規則帳本〈三〉).
 * 輔助:`test/tools/comorWsTools.mjs`、`test/tools/comorWsChild.mjs`、`test/tools/comorWsNsFuncs.mjs`(模組命名空間夾具)、`test/tools/comorWsStubWsc.mjs`(替身下層,供〈C3〉重連時遇`{ error }`或拋錯之案與〈C7〉逐一驅動連線事件之案;`makeMirror`把使用端`src`複本到`test/_tmp/<名稱>/`並把下層之匯入換為替身,案結束即刪)、`test/tools/comorWsBind.mjs`(以指定名單建立使用端,於子行程比對全域狀態)、`test/tools/comorWsUrlChild.mjs`(子行程:比對`opt.url`與實際開啟處,Node.js與瀏覽器兩種環境)、`test/tools/comorWsCallbackChild.mjs`(子行程:各回呼站點拋錯與於回呼內關閉)、`test/tools/comorWsWorkerChild.mjs`(子行程:模擬Web Worker環境).
 * 執行:`npm test`(`mocha --parallel`,全套);單檔例:`npx mocha --no-parallel test/api-client.test.mjs --timeout 180000`.
@@ -53,6 +62,12 @@
 * `package.json`之版本、`dist/`、`docs/`未動(發布時自動產製).
 
 ## 四、最近一次驗證
+
+### cm1884(2027-01-01)
+
+* 範圍:`opt.funcs`於建立時取一次(W12)、使用端之接收上限(C10)、連線錯誤不含憑證(C11)、`toJSON`不綁定與網址之格式字元(C3)、相依宣告之守門.Node v26.15.1,wsemi 1.9.134.
+* 全套`npm test`:867案,0 failing、0 pending,連跑2次;依賴升為 wsemi 1.9.135 後主控另跑一次相同.ESLint 0錯.
+* 以改動前之`src`跑新增之案會紅;機械變異(本輪改動行,不抽樣):60 項,首輪被殺 52,補測試或補選測試檔重跑後轉被殺 8,未處置 0.
 
 ### cp1602(2026-12-26)
 

@@ -1,5 +1,5 @@
 //api層: 本套件使用者端之關閉、opt.url之收拒、取得函數名單失敗之通知、被拒之呼叫與錯誤訊息
-//案名前綴對應規則帳本(sgud/rule/rulebook.md): 〈C1〉連線設定 〈C2〉呼叫必落定 〈C5〉回呼與名單失敗之通知 〈C6〉與本套件伺服器之端對端 〈C7〉關閉
+//案名前綴對應規則帳本(sgud/rule/rulebook_client.md): 〈C1〉連線設定 〈C2〉呼叫必落定 〈C5〉回呼與名單失敗之通知 〈C6〉與本套件伺服器之端對端 〈C7〉關閉
 import assert from 'assert/strict'
 import {
     loadClient, serve, startMute, closeFixtures, reply, funcsReply, makeMirror, startPool, killAll, freePort,
