@@ -102,10 +102,10 @@ let CLOSE_WAIT_MS = 2000
  * @param {Function} [opt.authenticate] 輸入使用者身份認證函數，傳入使用者端連線之token參數(握手時為網址參數經解碼者，每則訊息為其帶之token)，等候後恰為true才通過，直接回傳與Promise相同；其他任何值(如1、'true'、使用者物件)、拋錯、reject與逾時一律不通過。要表達不通過請回false，拋錯與reject代表檢查本身失敗，與回傳非布林值者皆會留一筆紀錄。未給(undefined與null)則不驗證(全部通過)並於啟動時提示，給了而非函數者拒絕invalid opt.authenticate: must be a function(不改為不驗證)
  * @param {Function} [opt.filterFuncs] 輸入依token過濾可用函數名稱之函數，傳入(token, funcs)，funcs為全部函數名稱之複本，回傳(或以Promise resolve)該token可用之函數名稱陣列；宜逐一列出可用之名稱，日後新增之函數未列入前即不開放。每次呼叫皆依該呼叫之token計算，過濾結果只對該token有效，且呼叫函數時亦以該結果驗證；拋錯、reject、逾時或回傳非陣列時，該次呼叫以'can not filter functions'拒絕，原因只留於伺服器端。它限制的是能呼叫哪些函數，不是能動哪些資料。未給(undefined與null)則全部函數開放給任何通過驗證者，給了而非函數者拒絕invalid opt.filterFuncs: must be a function(不改為全部可用)
  * @param {Integer} [opt.checkTimeoutMs=10000] 輸入opt.authenticate與opt.filterFuncs每次執行之時限(毫秒，各別計時)，須為1~2147483647之整數(字串型整數亦可)，未給或給了而無效者取預設10000，逾時視為該次檢查失敗。同步函數執行中無法中斷，時限對其無效；逾時之非同步函數仍在背景跑完，其結果捨棄。opt.funcs之函數不設時限
- * @param {Object} [opt.funcs={}] 輸入伺服器端供使用者端呼叫之函數物件，須為一般物件(含模組命名空間；類別實例、繼承自他物件者等視為未給)，各key為函數名稱(只取自有之key)，對應value為函數本體(非函數者略過)，無法讀取者(讀取opt.funcs或其成員即拋錯、已撤銷之Proxy)拒絕invalid opt.funcs: must be a readable object。名稱getFuncs為保留名稱(使用者端以此取得函數名單)，不列入名單，有此函數者於啟動時提示一次，不受opt.debug影響，其餘函數照常；使用者端另略過之名稱見WComorWebsocketClient。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，預設{}。函數只收到input，不知道呼叫者是誰；input內自報之身分不可當成授權依據
+ * @param {Object} [opt.funcs={}] 輸入伺服器端供使用者端呼叫之函數物件，須為一般物件(含模組命名空間；類別實例、繼承自他物件者等視為未給)，各key為函數名稱(只取自有之key)，對應value為函數本體(非函數者略過)，無法讀取者(讀取opt.funcs或其成員即拋錯、已撤銷之Proxy)拒絕invalid opt.funcs: must be a readable object。名稱getFuncs為保留名稱(使用者端以此取得函數名單)，不列入名單，有此函數者於啟動時提示一次，不受opt.debug影響，其餘函數照常；名單與各函數於建立時取一次，其後增加、刪除或改寫opt.funcs之成員者不影響本服務，函數內之this為所給之opt.funcs。使用者端另略過之名稱見WComorWebsocketClient。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，預設{}。函數只收到input，不知道呼叫者是誰；input內自報之身分不可當成授權依據
  * @param {Function} [opt.onClientChange] 輸入使用者端連線數變更時之回呼函數，傳入(clients, opt)，clients為當下連線之複本陣列，opt為呼叫端所給之原物件(port給0時opt.port仍為0，實際埠取自回傳之port)，其拋錯或回傳被拒絕之Promise時不影響連線與請求，改交funLog回報(reason為'onClientChange')
  * @param {Integer} [opt.maxMessageBytes=104857600] 輸入單則訊息之接收上限(位元組)，壓縮前與壓縮後之大小皆不得超過，傳給ws之maxPayload，須為1~2147483647之整數(字串型整數亦可)，未給或給了而無效者取預設104857600(與ws之預設相同)；超過者該連線被關閉(碼1009)。對外服務宜依實際需要調小
- * @param {Boolean} [opt.debug=false] 輸入是否於opt出現非預期輸入(含未宣告之鍵)時輸出警告，debug、funLog、logDetail三鍵本身無效者除外(取預設而不警告)，須恰為true才生效，預設false
+ * @param {Boolean} [opt.debug=false] 輸入是否於opt出現非預期輸入(含未宣告之鍵)時輸出警告，debug、funLog、logDetail三鍵本身無效者除外(取預設而不警告)，每個行程對同一選項各一次，須恰為true才生效，預設false
  * @param {Function} [opt.funLog] 輸入提示、警告與執行期失敗之輸出函數，執行期失敗與提示之格式見上；opt無效鍵之警告為(msg, { fn, reason, key })，兩種格式並存。其拋錯與回傳之rejection皆忽略，未給或非函數則用console.warn。opt無效之警告須opt.debug為true才輸出，其餘不受opt.debug影響
  * @param {Boolean} [opt.logDetail=false] 輸入未給opt.funLog時是否改以錯誤本身(遮蔽憑證後，含錯誤訊息)作為console.warn之第2引數，供除錯用，須恰為true才生效，預設false
  * @returns {Promise} 回傳Promise，開始監聽後resolve為{ port, close }：port為實際監聽之埠；close為關閉伺服器之函數，無輸入，回傳Promise，關閉全部連線、釋放埠且opt.onClientChange皆已呼叫後resolve，重複呼叫(含於opt.onClientChange內呼叫者)回同一個Promise，關閉動作恰一次。關閉時各連線以碼1001關閉，至多等2秒，仍未關閉者強制中斷；尚在驗證之握手直接中斷；尚未落定之opt.authenticate與opt.filterFuncs，其時限計時器不取消，行程至多再存活opt.checkTimeoutMs；執行中之函數不中斷，但結果不再送出；開始關閉時已在等候opt.authenticate或opt.filterFuncs之請求，通過後仍會執行該函數，結果不送出；opt.onClientChange照常隨各連線關閉而呼叫。使用者端會自行重連，直到其close被呼叫
@@ -229,15 +229,15 @@ async function createServer(opt) {
     let checkTimeoutMs = rd.int('checkTimeoutMs', 10000, { use: 'timer', min: 1 }, 'an integer from 1 to 2147483647')
 
 
-    //funcs, 全部可用函數名稱, 僅於此處賦值, 之後不再改動(各token可用之函數另由getAllowedFuncs依token取得); 只取opt.funcs自有且為函數之鍵, 列舉或讀取成員拋錯者以固定訊息拋錯(不含存取器拋出之訊息)
-    //給了而讀不到者(讀取即拋錯, 或取其原型即拋錯如已撤銷之Proxy)拒絕, 其餘非一般物件者視為未給
+    //optFuncs, 為各函數內之this; 給了而讀不到者(讀取即拋錯, 或取其原型即拋錯如已撤銷之Proxy)拒絕, 其餘非一般物件者視為未給
     rd.strict('funcs', null, (v) => Object.getPrototypeOf(v) !== undefined, 'a readable object')
     let optFuncs = rd('funcs', null, isPlainObj, 'a plain object', 'none')
-    let funcs = []
+
+
+    //fns, 開放之函數(名稱對應函數本體), 只含自有且值為函數者; 名單與函數本體皆於建立時一次取妥, 其後增刪改opt.funcs不影響已建立之服務; 列舉或讀取成員拋錯者以固定訊息拋錯(不含存取器拋出之訊息)
+    let fns = new Map()
     try {
-        funcs = keys(optFuncs).filter(function(k) {
-            return isfun(optFuncs[k])
-        })
+        fns = new Map(keys(optFuncs).map((k) => [k, optFuncs[k]]).filter((v) => isfun(v[1])))
     }
     catch (err) {
         throw new Error('invalid opt.funcs: must be a readable object')
@@ -245,10 +245,11 @@ async function createServer(opt) {
 
 
     //hasReserved, getFuncs為使用者端取得函數名單所用之保留名稱, 同名之函數無法被呼叫, 故不列入名單並於下方提示
-    let hasReserved = funcs.includes('getFuncs')
-    funcs = funcs.filter(function(k) {
-        return k !== 'getFuncs'
-    })
+    let hasReserved = fns.delete('getFuncs')
+
+
+    //funcs, 全部可用函數名稱, 依opt.funcs之次序, 其後不再改動(各token可用之函數另由getAllowedFuncs依token取得)
+    let funcs = Array.from(fns.keys())
 
 
     //未設驗證之提示, 全部選項檢查通過之後、開始監聽之前固定一次, 不受opt.debug影響(使拼錯鍵名而未設驗證者看得出)
@@ -301,12 +302,13 @@ async function createServer(opt) {
             return null
         }
         try {
-            return filter(r.msg, function(v) { //不呼叫該陣列自身之方法
-                return funcs.includes(v)
-            })
+
+            //與開放之函數取交集, 次序與重複照其結果; 用lodash之filter, 不呼叫該陣列自身之方法(可能被改寫或移除)
+            return filter(r.msg, (v) => fns.has(v))
+
         }
         catch (err) {
-            //讀取其元素即拋錯(如存取器), 同為取不到名單
+            //讀取其元素即拋錯
             report('filterFuncs', 'filterFuncs', err)
             return null
         }
@@ -530,8 +532,8 @@ async function createServer(opt) {
                 try {
 
                     //call, 須同時為opt.funcs自有之函數名稱且為該token可用者
-                    if (isestr(func) &amp;&amp; allowed.includes(func) &amp;&amp; isfun(optFuncs[func])) {
-                        reply.output = await optFuncs[func](input)
+                    if (isestr(func) &amp;&amp; fns.has(func) &amp;&amp; allowed.includes(func)) {
+                        reply.output = await Reflect.apply(fns.get(func), optFuncs, [input])
                     }
                     else {
                         fail({ err: 'can not find function' })
@@ -682,7 +684,7 @@ export default WComorWebsocketServer
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:33:14 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Jan 01 2027 05:14:00 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
