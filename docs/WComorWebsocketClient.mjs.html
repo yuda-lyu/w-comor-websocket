@@ -46,27 +46,17 @@
     <section>
         <article>
             <pre class="prettyprint source linenums"><code>import WSC from 'w-websocket-client/src/WWebsocketClient.mjs'
-import attempt from 'lodash-es/attempt.js'
 import get from 'lodash-es/get.js'
-import has from 'lodash-es/has.js'
-import isEqual from 'lodash-es/isEqual.js'
-import isObject from 'lodash-es/isObject.js'
-import some from 'lodash-es/some.js'
-import sortBy from 'lodash-es/sortBy.js'
-import toPath from 'lodash-es/toPath.js'
 import genPm from 'wsemi/src/genPm.mjs'
 import genErr from 'wsemi/src/genErr.mjs'
 import genID from 'wsemi/src/genID.mjs'
 import Evem from 'wsemi/src/evem.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
-import chkOrmStr from 'wsemi/src/chkOrmStr.mjs'
 import j2o from 'wsemi/src/j2o.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import genClose from './util/genClose.mjs'
-import packField from './util/packField.mjs'
+import { isEncodable, bindFuncs, genRemoteErr, genClose, packField, createClientNotifier } from 'w-comor-core/src/WComorCore.mjs'
 
 
 //keysOpt, 全部選項名, opt.debug為true時其餘之鍵另行提示
@@ -75,13 +65,6 @@ let keysOpt = ['url', 'token', 'open', 'close', 'error', 'reconn', 'maxMessageBy
 
 //CLOSE_WAIT_MS, 關閉使用端時等待連線完成關閉之時限(毫秒), 逾時強制中斷
 let CLOSE_WAIT_MS = 2000
-
-
-//isEncodable, 須為可經encodeURIComponent編碼之非空字串(不含孤立之代理碼元)
-function isEncodable(v) {
-    //chkOrmStr之函數名帶Orm, 實為通用之字串良構檢核(良構者回null); NUL可編碼, 故不檢
-    return isestr(v) &amp;&amp; chkOrmStr(v, { nul: false }) === null
-}
 
 
 //ERR_URL, 網址無法使用之固定訊息(不含傳入之值與原生錯誤之文字)
@@ -141,72 +124,6 @@ function readUrl(v) {
 }
 
 
-//bindFuncs, 由函數名單建立操作物件, genFunc(name)須回傳呼叫該名稱之函數; 結果與名單次序無關, 無法綁定之名稱略過, 不拋錯
-//同族套件用同一份, 故只用lodash-es與傳入之genFunc
-function bindFuncs(funcs, genFunc) {
-    let wo = {}
-
-    //items, 名稱依lodash之路徑規則解讀(a.b與a["b"]為同一處), 其後一律以路徑判斷; 不是字串者不取, 空字串與過長而使toPath拋錯者(attempt回傳Error)沒有任何一段, 於下方不會綁定
-    let items = funcs
-        .filter((name) => typeof name === 'string')
-        .map((name) => ({ name, path: attempt(toPath, name) }))
-
-    //sortBy, 段數少者先, 使上層名稱(如user)先於其下層(如user.group)綁定, 兩者皆可呼叫; 其後依名稱長度與名稱, 使同一處有多種寫法時取用固定者
-    items = sortBy(items, ['path.length', 'name.length', 'name'])
-
-    items.forEach(function({ name, path }) {
-
-        //check, 整條路徑只有then或toJSON一段者不綁定, then.x與a.then等多段者不受限: 操作物件由Promise交出, 有名為then之函數者會被當成thenable, 使建構永不落定且該函數被自動呼叫; 有名為toJSON之函數者, 對操作物件執行JSON.stringify即送出一次呼叫
-        if (isEqual(path, ['then']) || isEqual(path, ['toJSON'])) {
-            return
-        }
-
-        //check, 任一段為不可用之名稱(同lodash之set)者整個略過; 須於建立任何一層之前判定, 否則留下空的上層
-        if (some(path, (key) => ['__proto__', 'constructor', 'prototype'].includes(key))) {
-            return
-        }
-
-        //o, 沿路徑逐段往下, 只走自有屬性, 故各段恆為本函數所建立之物件或已綁定之函數
-        let o = wo
-        for (let i = 0; i &lt; path.length; i++) {
-            let key = path[i]
-
-            //check, 上一段為函數本身之屬性(如user.name)則無法再往下; 其時各層皆為原有, 尚未建立任何一層
-            if (!isObject(o)) {
-                return
-            }
-
-            //已有自有屬性者保留, 沒有者於此建立: 最後一段為函數, 其餘為普通物件(下一段為數字者亦同, 不建立陣列); 用defineProperty則同名之繼承屬性為唯讀或存取器時仍可建立
-            if (!has(o, [key])) {
-                let value = i === path.length - 1 ? genFunc(name) : {}
-                Object.defineProperty(o, key, { value, writable: true, enumerable: true, configurable: true })
-            }
-
-            o = o[key]
-        }
-
-    })
-
-    return wo
-}
-
-
-//callUser, 呼叫使用者之回呼: 拋錯者於下一輪事件迴圈原樣拋出(Node.js預設仍結束行程), 不打斷本套件之重連、取名單與各呼叫之落定
-function callUser(fn, ...args) {
-    if (!isfun(fn)) {
-        return
-    }
-    try {
-        fn(...args)
-    }
-    catch (err) {
-        setTimeout(() => {
-            throw err
-        }, 0)
-    }
-}
-
-
 /**
  * 建立WebSocket使用者(Node.js與Browser)端物件
  *
@@ -220,7 +137,7 @@ function callUser(fn, ...args) {
  * 呼叫伺服器端函數之Promise於下列情形reject，錯誤物件之code供程式判斷:
  * 'W_COMOR_INVALID_INPUT': 不送出。輸入無法傳輸，訊息為'can not serialize input': 無法序列化(如BigInt、循環參照)，或序列化後消失(函數、Symbol、toJSON回傳undefined者；undefined與未給者以null送出，不在此列)；或送出時拋錯，訊息為'can not send: &lt;函數名稱>'；
  * 'W_COMOR_DISCONNECTED': 已送出而等待回覆時連線中斷或送出失敗；或呼叫當下尚未連線(含中斷後重連期間，不排隊、不於重連後重送)；
- * 'W_COMOR_REMOTE_ERROR': 伺服器端之函數沒有正常完成，錯誤訊息為伺服器端回傳之err(取不到文字者為'unknown error')：驗證不通過('can not authenticate token')、找不到函數或該token不可用('can not find function')、取得函數名單失敗('can not filter functions')、回傳值無法傳輸('can not serialize output')，以及函數自身拋錯或reject(其訊息，錯誤名稱與code分別為remoteName與remoteCode，有才有)；
+ * 'W_COMOR_REMOTE_ERROR': 伺服器端之函數沒有正常完成，錯誤訊息為伺服器端回傳之err(取不到文字者為'unknown error')：驗證不通過('can not authenticate token')、找不到函數或該token不可用('can not find function')、取得函數名單失敗('can not filter functions')、伺服器端取不到呼叫者('can not identify user')、元素數超過伺服器端之上限('too many elements in message')、回傳值無法傳輸('can not serialize output')，以及函數自身拋錯或reject(其訊息，錯誤名稱與code分別為remoteName與remoteCode，有才有)；
  * 'W_COMOR_CLOSED': 已呼叫close，含關閉時正在等待回覆者，以及於輸入序列化時由其toJSON或存取器呼叫close者。
  * 是否失敗只看回覆之reject旗標，函數正常回傳之{ err: … }照常resolve。伺服器端之回覆只要帶該次呼叫之_id即落定，output為0、false、''、null者原樣resolve，無output者(函數回傳undefined)resolve為undefined。連線中斷後每隔1秒自動重連，直到呼叫close，沒有不再重連之情形，故建構所回傳之Promise於取得函數名單之前不落定。
  *
@@ -320,7 +237,6 @@ function WComorWebsocketClient(opt) {
     let wsc = null //WebSocket
     let pendings = new Map() //已送出而等待回覆之呼叫, key為呼叫_id, value為{ reject }
     let timerReconn = null //重連計時器
-    let gotFuncs = false //是否已取得過函數名單
     let closed = false //是否已呼叫close
     let endClose = function() {} //連線關閉時結束close之等待, 呼叫close當下連線已關閉者無須結束(瀏覽器於連線狀態變為已關閉後才依序發error與close, 於opt.error內呼叫close者其後仍有close事件)
 
@@ -350,14 +266,6 @@ function WComorWebsocketClient(opt) {
         await pmEnd
         clearTimeout(timer)
     })
-
-
-    //notify, 通知使用者之回呼, 已關閉者不通知; 每一處通知皆經此, 不逐處各判以免漏判
-    function notify(fn, ...args) {
-        if (!closed) {
-            callUser(fn, ...args)
-        }
-    }
 
 
     //ev
@@ -395,27 +303,8 @@ function WComorWebsocketClient(opt) {
     let maxMessageBytes = rd.int('maxMessageBytes', 104857600, { min: 1, max: 2147483647 }, 'an integer from 1 to 2147483647')
 
 
-    //notifyNoFuncs, 取得函數名單失敗之唯一出口: 通知opt.error, 沒有可用者則於opt.debug為true時警告, 每個行程一次(由rd.warn去除重複), 訊息為固定詞彙; 已關閉者皆不做
-    function notifyNoFuncs(err) {
-        if (closed) {
-            return
-        }
-        if (fError === null) {
-            rd.warn('error', 'a function to receive why the function list can not be obtained', 'none')
-        }
-        notify(fError, err)
-    }
-
-
-    //notifyError, 連線失敗之通知: 名單尚未取得者亦為取得名單失敗, 經notifyNoFuncs; 已取得者只通知opt.error
-    function notifyError(err) {
-        if (gotFuncs) {
-            notify(fError, err)
-        }
-        else {
-            notifyNoFuncs(err)
-        }
-    }
+    //notifier, 已關閉者皆不通知; 取得函數名單失敗而沒有可用之opt.error者於opt.debug為true時警告
+    let { notify, notifyNoFuncs, notifyError, setGotFuncs } = createClientNotifier({ rd, fnError: fError, isClosed: () => closed })
 
 
     //failPendings, 使等待回覆之呼叫失敗並清除其登記與監聽器
@@ -425,12 +314,6 @@ function WComorWebsocketClient(opt) {
             ev.removeAllListeners(_id)
             p.reject(genErr(code, message))
         })
-    }
-
-
-    //genRemoteErr, 由對端回覆之output產生錯誤, 取不到訊息者為'unknown error'(genErr之message不得為空字串, 否則拋錯而使該次呼叫永不落定)
-    function genRemoteErr(output, extra) {
-        return genErr('W_COMOR_REMOTE_ERROR', getErrorMessage(get(output, 'err')) || 'unknown error', extra)
     }
 
 
@@ -540,7 +423,7 @@ function WComorWebsocketClient(opt) {
         if (get(output, 'sys') !== 'sys' || !isarr(get(output, 'funcs'))) {
             throw genRemoteErr(output)
         }
-        gotFuncs = true
+        setGotFuncs()
         pm.resolve(bindFuncs(output.funcs, genFunc))
     }
 
@@ -702,7 +585,7 @@ export default WComorWebsocketClient
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Jan 01 2027 05:14:00 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Jan 02 2027 22:17:24 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

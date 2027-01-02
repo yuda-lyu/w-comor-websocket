@@ -17,7 +17,8 @@ A websocket communicator in nodejs and browser. Mapping functions from nodejs to
 - 適用:要由程式停止伺服端(`srv.close()`)與使用端(`pm.close()`);未關閉之使用端於連線中斷後固定每1秒自動重連
 - 適用:伺服端之埠會被不可信之使用端連到時,遠端傳來之任何訊息或不合規之框,皆不會使伺服端行程結束,僅該連線被關閉或該則訊息被忽略
 - 不適用:需要TLS(wss)、連線數或連線速率限制:伺服端不提供,須置於提供這些功能之前置代理之後
-- 不適用:由函數自行判斷呼叫者身分或其資料權限.函數只收到`input`,不知道呼叫者是誰;`input`內自報之身分不可當成授權依據;`opt.filterFuncs`限制的是「能呼叫哪些函數」,不是「能動哪些資料」
+- 適用:函數須知道呼叫者是誰:以`opt.getUserIdByToken`由token取得使用者識別碼,函數以第2引數`{ userId }`收到.本項只回答「是誰」,能動哪些資料仍由各函數自行判定
+- 不適用:由本套件判定能動哪些資料.`opt.filterFuncs`限制的是「能呼叫哪些函數」,不是「能動哪些資料」;`input`內自報之身分不可當成授權依據
 - 不適用:使用端要接收伺服端廣播,請用`w-conver-ws`
 
 ## API 一覽
@@ -26,7 +27,7 @@ A websocket communicator in nodejs and browser. Mapping functions from nodejs to
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
 | WComorWebsocketClient | opt, [opt.url], [opt.token], [opt.open], [opt.close], [opt.error], [opt.reconn], [opt.maxMessageBytes], [opt.debug], [opt.funLog] | 建立WebSocket使用者(Node.js與Browser)端物件 |
-| WComorWebsocketServer | [opt], [opt.port], [opt.host], [opt.authenticate], [opt.filterFuncs], [opt.checkTimeoutMs], [opt.funcs], [opt.onClientChange], [opt.maxMessageBytes], [opt.debug], [opt.funLog], [opt.logDetail] | 建立WebSocket伺服器 |
+| WComorWebsocketServer | [opt], [opt.port], [opt.host], [opt.authenticate], [opt.filterFuncs], [opt.getUserIdByToken], [opt.checkTimeoutMs], [opt.funcs], [opt.onClientChange], [opt.maxMessageBytes], [opt.maxNodes], [opt.debug], [opt.funLog], [opt.logDetail] | 建立WebSocket伺服器 |
 
 <!-- wpt:api:end -->
 
@@ -315,7 +316,7 @@ await srv.close()
 ```
 
 - 使用端之`close()`掛在建構所回傳之Promise上,`.then()`回傳之新Promise沒有此函數,故須保留原Promise.呼叫後停止重連,不再通知`open`,`close`,`error`,`reconn`;尚未取得函數名單即關閉者,該Promise不落定.瀏覽器不能強制中斷連線,伺服端沒有回應者2秒後逕行resolve
-- 伺服端之`srv.close()`關閉全部連線並釋放埠後resolve,其時`opt.onClientChange`皆已呼叫,同一埠可立即再用;執行中之函數不中斷,但結果不再送出;開始關閉時已在等候`opt.authenticate`或`opt.filterFuncs`之請求,通過後仍會執行該函數,結果不送出.尚在驗證之連線直接中斷.尚未落定之`opt.authenticate`與`opt.filterFuncs`,其時限計時器不取消,行程至多再存活`opt.checkTimeoutMs`.使用端會自行重連,直到其`close()`
+- 伺服端之`srv.close()`關閉全部連線並釋放埠後resolve,其時`opt.onClientChange`皆已呼叫,同一埠可立即再用;執行中之函數不中斷,但結果不再送出;開始關閉時已在等候`opt.authenticate`、`opt.filterFuncs`或`opt.getUserIdByToken`之請求,通過後仍會執行該函數,結果不送出.尚在驗證之連線直接中斷.尚未落定之此三者,其時限計時器不取消,行程至多再存活`opt.checkTimeoutMs`.使用端會自行重連,直到其`close()`
 - 兩者皆無輸入,重複呼叫回同一個Promise,於`opt.onClientChange`或使用端之回呼內呼叫者亦同
 
 ### 使用端尚未取得函數名單時
@@ -347,10 +348,12 @@ await srv.close()
 
 - `opt.authenticate`:恰為`true`才通過.要表達不通過請回`false`;拋錯與reject代表檢查本身失敗,同樣不通過並會留紀錄.回傳使用者物件表示通過者,須改為回傳`true`.未給者不驗證,啟動時提示一次
 - `opt.filterFuncs`:宜逐一列出該token可用之函數.未給者,全部函數開放給任何通過驗證者
-- `opt.checkTimeoutMs`(預設10000,1至2147483647之整數,無效者取預設):上列兩個函數每次執行之時限(毫秒),逾時視為該次檢查失敗.時限對同步函數無效(執行中無法中斷),其結果不論耗時多久皆採用;非同步者逾時後仍在背景跑完,其結果捨棄.`opt.funcs`之函數不設時限
+- `opt.getUserIdByToken`:傳入`(token)`,回傳非空字串或其Promise;每次呼叫於`opt.authenticate`與`opt.filterFuncs`通過之後執行一次,不快取.取得者函數以第2引數`{ userId }`收到;結果為其他值、拋錯、拒絕或逾時者,函數不執行,該次呼叫以`can not identify user`失敗.未給者函數只收到`input`.本項只回答「是誰」,能動哪些資料仍由各函數自行判定
+- `opt.checkTimeoutMs`(預設10000,1至2147483647之整數,無效者取預設):上列三個函數每次執行之時限(毫秒),逾時視為該次檢查失敗.時限對同步函數無效(執行中無法中斷),其結果不論耗時多久皆採用;非同步者逾時後仍在背景跑完,其結果捨棄.`opt.funcs`之函數不設時限
 - `opt.host`(預設監聽全部網路介面;給了而非非空字串者拒絕啟動):只供本機使用者應設`127.0.0.1`
 - `opt.port`(預設8080):`0`為由作業系統配一個空閒埠,實際埠取自回傳之`port`;`opt.onClientChange`之第2引數為所給之原物件,其`port`仍為`0`
 - `opt.maxMessageBytes`(預設104857600):單則訊息之接收上限(位元組),壓縮前與壓縮後之大小皆不得超過,對外服務建議依實際需要調小
+- `opt.maxNodes`(預設5000000):單則訊息之元素數上限,元素數為字串以外之`{`、`[`、`,`之個數(呼叫本身占4個).超過者不解析、不執行,只有該次呼叫以`too many elements in message`失敗,連線與其他呼叫不受影響
 - `opt.funcs`:須為一般物件,其餘(如類別實例、陣列)視為未給;無法讀取者(存取器拋錯、已撤銷之`Proxy`)拒絕啟動
 - 函數名單與各函數於建立伺服端時取一次,其後增加、刪除或改寫`opt.funcs`之成員者,不影響已建立之伺服端;要更換請關閉後重新建立
 - `opt.funLog`:提示與執行期失敗之輸出函數.執行期失敗之格式為`(msg, { fn, reason, errType, errCode }, err)`,前兩個引數不含錯誤訊息,`errCode`只在已知之代碼時才有,`err`為遮蔽憑證後之錯誤;啟動時之提示(`noAuthenticate`、`reservedName`)為`(msg, { fn, reason })`,沒有第3引數.未給者以`console.warn`輸出前兩個引數;此時`opt.logDetail: true`(預設`false`)改以遮蔽憑證後之錯誤作為第2引數,供除錯用
@@ -380,12 +383,23 @@ await srv.close()
 
 | `err.code` | 情形 |
 | --- | --- |
-| `W_COMOR_REMOTE_ERROR` | 伺服端之函數沒有正常完成,`err.message`為伺服端回傳之訊息:驗證不通過(`can not authenticate token`),找不到函數或該token不可用(`can not find function`),取得名單失敗(`can not filter functions`),回傳值無法傳輸(`can not serialize output`),或函數自身拒絕或拋錯(其訊息,已遮蔽網址帳密,`password=`與`token=`後之值;`err.remoteName`與`err.remoteCode`為伺服端錯誤之名稱與代碼,有才有).使用端只綁定連線時取得之函數,故前兩者多發生於連上之後,如token失效,該token可用之函數減少,伺服端換版後少了函數 |
+| `W_COMOR_REMOTE_ERROR` | 伺服端之函數沒有正常完成,`err.message`為伺服端回傳之訊息:驗證不通過(`can not authenticate token`),找不到函數或該token不可用(`can not find function`),取得名單失敗(`can not filter functions`),取不到呼叫者(`can not identify user`),元素數過多(`too many elements in message`),回傳值無法傳輸(`can not serialize output`),或函數自身拒絕或拋錯(其訊息,已遮蔽網址帳密,`password=`與`token=`後之值;`err.remoteName`與`err.remoteCode`為伺服端錯誤之名稱與代碼,有才有).使用端只綁定連線時取得之函數,故前兩者多發生於連上之後,如token失效,該token可用之函數減少,伺服端換版後少了函數 |
 | `W_COMOR_INVALID_INPUT` | 輸入無法傳輸(見〈輸入與結果之傳輸〉),訊息為`can not serialize input`;或送出時下層拋錯,訊息為`can not send: <函數名稱>`.兩者皆未送出 |
 | `W_COMOR_DISCONNECTED` | 已送出而等待回覆時連線中斷,送出失敗,或呼叫當下尚未連線(含中斷後重連期間,不排隊、不於重連後重送) |
 | `W_COMOR_CLOSED` | 已呼叫使用端之`close()`,含關閉時正在等待回覆者 |
 
 ## Breaking changes
+### 晚於1.1.80
+
+| 項目 | 現在之行為 | 升級時須做 |
+| --- | --- | --- |
+| 檢查函數以`code`為`'TIMEOUT'`之錯誤拒絕者(伺服端) | 紀錄同其他之檢查失敗;「(timeout)」只用於逾`opt.checkTimeoutMs`者 | 不必做 |
+| 名稱為空字串之函數(伺服端) | 不列入名單 | 改名 |
+
+* 函數回傳`undefined`者,回覆不帶`output`,使用端得`undefined`(同前).
+* 新增:`opt.getUserIdByToken`(伺服端),由token取得使用者識別碼,函數以第2引數`{ userId }`收到.本項只回答「是誰」,能動哪些資料仍由各函數自行判定.取不到者函數不執行,該次呼叫以`can not identify user`失敗.
+* 新增:`opt.maxNodes`(伺服端),單則訊息之元素數上限,預設5000000,超過者只有該次呼叫以`too many elements in message`失敗,見〈伺服端之選項〉.
+
 ### 晚於1.1.79
 
 | 項目 | 現在之行為 | 升級時須做 |

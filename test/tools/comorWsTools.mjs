@@ -896,7 +896,6 @@ export async function makeMirror(name) {
     }
     fs.writeFileSync(path.join(dir, 'WComorWebsocketClient.mjs'), code.replace(imp, `from './comorWsStubWsc.mjs'`))
     fs.copyFileSync(path.join(ROOT, 'test', 'tools', 'comorWsStubWsc.mjs'), path.join(dir, 'comorWsStubWsc.mjs'))
-    fs.cpSync(path.join(path.dirname(srcFile('client')), 'util'), path.join(dir, 'util'), { recursive: true })
     let m = await import(pathToFileURL(path.join(dir, 'WComorWebsocketClient.mjs')).href)
     return {
         Client: m.default,

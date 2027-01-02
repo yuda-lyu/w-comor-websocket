@@ -178,8 +178,8 @@ describe('api-server-access', function() {
                 checkLogs(logs, 3, { reason: 'authenticate', label, errType, detail })
             })
         }
-        it('拒絕值之code為拋錯之存取器, 或為TIMEOUT: 仍有回覆且各恰一筆紀錄, 後者只影響標籤', async function() {
-            for (let [name, label] of [['codegetter', 'authenticate'], ['timeoutcode', 'authenticate (timeout)']]) {
+        it('拒絕值之code為拋錯之存取器, 或為TIMEOUT: 仍有回覆且各恰一筆紀錄, 標籤皆不是逾時', async function() {
+            for (let [name, label] of [['codegetter', 'authenticate'], ['timeoutcode', 'authenticate']]) {
                 let logs = await logsOf(srv, async function() {
                     assertRefused(await threeWays(`a:x:${name}`))
                 })

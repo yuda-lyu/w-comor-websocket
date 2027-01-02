@@ -1,15 +1,16 @@
 {
   "name": "w-comor-websocket",
-  "version": "1.1.80",
+  "version": "1.1.81",
   "description": "以WebSocket溝通前後端並映射函數之RPC套件",
   "main": "dist/w-comor-websocket-server.umd.js",
   "dependencies": {
+    "w-comor-core": "^1.0.1",
     "w-websocket-client": "^1.0.126",
     "ws": "^8.23.4",
-    "wsemi": "^1.9.135"
+    "wsemi": "^1.9.138"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.49"
+    "w-package-tools": "^1.1.51"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

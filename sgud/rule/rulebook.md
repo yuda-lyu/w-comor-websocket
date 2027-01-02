@@ -2,9 +2,9 @@
 
 本檔為套件設計與開發階段之規則帳本(藍圖),為要求程式碼須長成什麼樣,或由規格產出之測試(項目/說明/流程)有哪些,包含軸、單一擁有者、已知限制、破壞性變更紀錄,以及對應是哪些測試檔案或指令等,由agent自行編列、擴充與維護.當前已做到哪些記於`sgud/state/state.md`.過長時依類型拆為`rulebook_<類型>.md`,本檔只留索引.
 
-測試之執行:`npm test`(全套);單檔例:`npx mocha --no-parallel test/api-server.test.mjs --timeout 180000`.案名前綴對應下列規則編號(伺服端`〈W1〉`至`〈W12〉`、`〈WR〉`為W4之診斷出口、使用端`〈C1〉`至`〈C11〉`、`〈REG〉`為合法呼叫不變).案名前綴與規則編號不盡一一對應,以各列〈測試〉欄為準;`test/api-callback.test.mjs`、`test/api-transfer.test.mjs`、`test/api-close-reentry.test.mjs`、`test/unit-util.test.mjs`、`test/api-funcs.test.mjs`、`test/api-json.test.mjs`、`test/unit-deps.test.mjs`之案名與同族套件一致,不帶前綴.盤點指令一律加`--untracked`,未入版控之檔亦計入.
+測試之執行:`npm test`(全套);單檔例:`npx mocha --no-parallel test/api-server.test.mjs --timeout 180000`.案名前綴對應下列規則編號(伺服端`〈W1〉`至`〈W12〉`、`〈WR〉`為W4之診斷出口、使用端`〈C1〉`至`〈C12〉`、`〈REG〉`為合法呼叫不變).案名前綴與規則編號不盡一一對應,以各列〈測試〉欄為準;`test/api-callback.test.mjs`、`test/api-transfer.test.mjs`、`test/api-close-reentry.test.mjs`、`test/api-funcs.test.mjs`、`test/api-json.test.mjs`、`test/api-nodes.test.mjs`、`test/api-user.test.mjs`、`test/api-core.test.mjs`、`test/unit-deps.test.mjs`之案名與同族套件一致,不帶前綴.盤點指令一律加`--untracked`,未入版控之檔亦計入.
 
-`src/util/`內`packField`、`packReply`、`genClose`三檔,與`src/WComorWebsocketClient.mjs`內`bindFuncs`、`callUser`、`notify`、`notifyNoFuncs`四函數,為同族套件(`w-comor-*`)共用之寫法,各套件逐字相同,修改須四者同改;`readUrl`內之字元檢查(C1)與伺服端之`getAllowedFuncs`(W6)、函數之取得(W12)同此;`packResult`只用於以缺`output`表示`undefined`之套件(本套件與`w-comor-hapi`),該兩者逐字相同.
+同族套件(`w-comor-*`)共用者取自`w-comor-core`(W15):選項之讀取、請求之解析與執行、回覆之組成、診斷、`genClose`、`packField`、`bindFuncs`、`callUser`與使用端之通知,要改者改該套件,不於本套件另寫.網址之字元檢查(C1)由各套件自行實作而規則相同.
 
 ## 分冊索引
 
@@ -12,9 +12,13 @@
 
 | 檔 | 內容 | 條號或節 |
 |---|---|---|
-| `rulebook.md`(本檔) | 總說明、端對端與互通、服務端檢測原則之對照、刻意不做與已知限制、測試工具 | 〈三、端對端與互通〉、〈服務端檢測原則之對照〉、〈四、刻意不做與已知限制〉、〈五、測試工具〉 |
-| `rulebook_server.md` | 伺服器端:遠端輸入不使行程結束、只處理一般物件之訊息、函數執行與回覆、診斷出口、驗證 fail-closed、函數清單依 token、固定詞彙、建構與連線設定、接收上限、關閉、非升級請求、函數於建立時取一次 | 〈一、伺服端〉W1～W12 |
-| `rulebook_client.md` | 使用者端:url 與 token、呼叫必落定、重連、函數綁定、回呼與名單失敗、關閉、建構之 Promise 之落定、沒有可用之 `opt.error` 之提示、接收上限、錯誤不含憑證 | 〈二、使用端〉C1～C5、C7～C11 |
+| `rulebook.md`(本檔) | 總說明、共用核心之接線、端對端與互通、服務端檢測原則之對照、刻意不做與已知限制、測試工具 | 〈共用核心之接線〉W15、〈三、端對端與互通〉、〈服務端檢測原則之對照〉、〈四、刻意不做與已知限制〉、〈五、測試工具〉 |
+| `rulebook_server.md` | 伺服器端:遠端輸入不使行程結束、只處理一般物件之訊息、函數執行與回覆、診斷出口、驗證 fail-closed、函數清單依 token、固定詞彙、建構與連線設定、接收上限、關閉、非升級請求、函數於建立時取一次、單則訊息之元素數上限、函數得知呼叫者 | 〈一、伺服端〉W1～W14 |
+| `rulebook_client.md` | 使用者端:url 與 token、呼叫必落定、重連、函數綁定、回呼與名單失敗、關閉、建構之 Promise 之落定、沒有可用之 `opt.error` 之提示、接收上限、錯誤不含憑證、錯誤不帶請求或連線物件 | 〈二、使用端〉C1～C5、C7～C12 |
+
+## 共用核心之接線
+
+**W15**:`w-comor-core`已提供者一律取用,不於本套件另寫:伺服端`SERVER_OPT_KEYS`、`MSG_TOO_MANY`、`readServerOpt`、`createServerKit`(取其`notices`、`parseRequest`、`verify`、`execute`、`packReply`、`changeClients`、`report`)、`genClose`;使用端`isEncodable`、`bindFuncs`、`genRemoteErr`、`genClose`、`packField`、`createClientNotifier`(取其`notify`、`notifyNoFuncs`、`notifyError`、`setGotFuncs`).共用函數本身之行為由該套件之測試驗證;本套件之測試驗其每一取用處確有接上:提示之時機與次數、各步驟之先後與次數、連線變更通知之失敗、回覆之組成.盤點:`git grep --untracked -n "w-comor-core" -- src`(兩端各匯入1處).測試:`test/api-core.test.mjs`,以及各規則所列之測試.
 
 ## 三、端對端與互通
 
@@ -30,9 +34,9 @@
 | --- | --- | --- |
 | D1 只有`true`才放行,檢查須有時限 | 滿足 | W5;`filterFuncs`回傳名單而非布林,適用時限與失敗即拒(W6) |
 | D2 自訂路由須宣告誰能使用 | 不適用 | 無自訂路由 |
-| D3 驗證之前不讀取本體,讀取時有上限 | **部分滿足** | 握手先驗證才收訊框,位元組上限見W9,非升級請求不收本體見W11;訊息之元素數沒有獨立上限(見〈四〉) |
+| D3 驗證之前不讀取本體,讀取時有上限 | 滿足 | 握手先驗證才收訊框,位元組上限見W9,元素數上限見W13,非升級請求不收本體見W11 |
 | D4 未給驗證函數時啟動提示 | 滿足 | W5 |
-| D5 單一錯誤出口,對外只回固定訊息 | 滿足 | W3、W4、W6、W7;函數自身拋出之錯誤以`cvErr`之結果回給呼叫端,屬設計 |
+| D5 單一錯誤出口,對外只回固定訊息 | 滿足 | W3、W4、W6、W7、W13、W14;函數自身拋出之錯誤以`cvErr`之結果回給呼叫端,屬設計 |
 | D6 以實際路由對照權限表 | 滿足 | W11;沒有HTTP路由,任何路徑之升級請求走同一驗證 |
 
 ## 四、刻意不做與已知限制
@@ -40,12 +44,12 @@
 * 使用端連線中斷後固定1秒重連,直到呼叫`close()`;`test/api-client.test.mjs`不呼叫`close()`,以`trackReconn`(`test/tools/comorWsTools.mjs`)於每案結束時清除其計時器.
 * 取得函數名單之前即呼叫使用端`close()`者,主Promise不落定.
 * 握手通過而取得名單失敗者(C5),連線仍在時不自行重新要求,待該連線中斷約1秒後重連才再取一次;主Promise於此之前不落定,重連後才失敗者先前取得之`wo`仍可呼叫.
-* 使用端之每次連線與每次呼叫沒有時限;伺服端函數之執行沒有時限(`opt.checkTimeoutMs`只用於`authenticate`與`filterFuncs`,同步函數執行中無法中斷).
-* 伺服端`close()`時已在等候`authenticate`或`filterFuncs`之請求,通過後仍會執行函數,其結果不送出(與執行中之函數同).
-* 連線數沒有上限;單則訊息之元素數沒有獨立上限,只由`opt.maxMessageBytes`間接限制(D3未滿足之部分).
+* 使用端之每次連線與每次呼叫沒有時限;伺服端函數之執行沒有時限(`opt.checkTimeoutMs`只用於`authenticate`、`filterFuncs`與`getUserIdByToken`,同步函數執行中無法中斷).
+* 伺服端`close()`時已在等候`authenticate`、`filterFuncs`或`getUserIdByToken`之請求,通過後仍會執行函數,其結果不送出(與執行中之函數同).
+* 連線數沒有上限;訊息之深度沒有獨立上限,只由`opt.maxNodes`(W13)與`opt.maxMessageBytes`間接限制.
 * `authenticate`、`filterFuncs`以`{ reason: 'cancelled' }`形狀之物件拒絕者,回報(W4)之錯誤訊息為空字串;拒收與回覆不受影響.
 * 函數名稱之各段若為`then`、`toJSON`而不在最上層(如`a.then`、`a.toJSON`)則照綁(C4):使用端不可把`wo.a`直接交給`await`、由Promise回傳或交給`JSON.stringify`.
-* 函數只收到`input`,不知道呼叫者是誰;`filterFuncs`限制的是能呼叫哪些函數,不是能動哪些資料.
+* `filterFuncs`限制的是能呼叫哪些函數,`getUserIdByToken`只告知函數呼叫者是誰(W14),能動哪些資料仍由各函數自行判定.
 * 伺服端`opt.port`為`0`時,`onClientChange`之第2引數為呼叫端之原物件,其`port`仍為`0`.
 * 連線中斷期間之呼叫不排隊、不於重連後重送.
 * 重連後重新取得函數時`wo`以新物件重建,舊`wo`之函數仍可呼叫但不隨清單更新.

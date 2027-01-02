@@ -30,3 +30,6 @@
 | 2026-12-26 | 全域技能 | role-coder-for-test | #24 建議於夾具寫法補一則:以`events.once(emitter, 'close')`等連線關閉時,該連線若先發出`error`,所得之Promise會被拒絕;只要等到關閉者須自行以`on`掛監聽. | 本輪一案因連線重設而誤紅 |
 | 2027-01-01 | 自有套件 | w-comor-mqtt、w-comor-socketio | #25 使用端之單則訊息接收上限只有本套件有選項:mqtt 之 WebSocket 為下層預設 100 MiB、TCP 沒有上限,socketio 之 WebSocket 可由 `ioSettings.maxPayload` 指定、長輪詢沒有上限.是否補同名選項待裁示 | 各套件 README 之〈限制〉;`sgud/rule/rulebook_client.md` C10 |
 | 2027-01-01 | 自有套件 | (處置,承接 #25) | 只寫文件,有使用端需求時再補同名選項 | 主控 2027-01-01 |
+| 2027-01-02 | 自有套件 | w-comor-websocket | #26 四套件共用之函數改由`w-comor-core`提供,本套件自寫者(`genClose`、`packField`、`packReply`、`packResult`及伺服端之請求處理)已刪除 | `sgud/rule/rulebook.md` W15;`test/api-core.test.mjs` |
+| 2027-01-02 | 自有套件 | w-comor-websocket、w-comor-socketio | #27 使用端重連時之權杖:本套件於建立時讀一次`opt.token`,w-comor-socketio每次重連重讀.是否統一待裁示 | `sgud/rule/rulebook_client.md` |
+| 2027-01-02 | 自有套件 | 處置 | #28 承接 #27:統一為重新連線時重讀 `opt.token`,列入本套件下一輪任務 | 主控裁定 |
